@@ -122,6 +122,7 @@ def create(target, sandbox_id=None, direct=False):
                 "Make an initial commit, then run agent-sandbox again "
                 "(a worktree needs a commit to branch from).",
             )
+        hostgit.refuse_links(root)
         dest.parent.mkdir(parents=True, exist_ok=True)
         # An agent can move the source branch, so the files checked out may be
         # its own. Relative pointers would not resolve at /workspace.
@@ -497,6 +498,7 @@ def remove(sandbox_id, force=False, keep_in_use=False):
     gitdir.guard_removal(path, repo)
     gitdir.guard_removal(config.RUNS / sandbox_id, repo)
     if repo and pathlib.Path(repo).exists() and kind == "worktree":
+        hostgit.refuse_links(repo)
         if path.exists():
             _repair_pointers(ws)
         hostgit.run(repo, *hostgit.AGENT_FILES, "worktree", "remove", "--force", path)

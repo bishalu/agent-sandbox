@@ -247,6 +247,47 @@ def test_a_planted_commondir_stops_a_start(planted, repo, ws, marker, launched, 
     assert [p.name for p in config.WORKTREES.iterdir()] == [ws.sandbox_id]
 
 
+# ---------------------------------------------------------------- links in the shared directory
+# Git follows these when it writes, so a branch made or deleted on the host
+# would make, delete or rewrite a file wherever the agent pointed them.
+LINKS = ["refs/heads/agent-sandbox", "logs/refs/heads/agent-sandbox", "logs", "packed-refs"]
+
+
+@pytest.fixture(params=LINKS)
+def linked(request, repo, ws, tmp_path):
+    """(the link, what it points to), left in the shared git directory."""
+    outside, link = tmp_path / "outside", repo / ".git" / request.param
+    _git(repo, "pack-refs", "--all")
+    if link.is_file():
+        link.rename(outside)
+    else:
+        outside.mkdir()
+        (outside / ws.sandbox_id).write_bytes(_git(repo, "rev-parse", "HEAD").encode())
+        if link.exists():
+            link.rename(tmp_path / "moved")
+        link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(outside)
+    return link, outside
+
+
+def _content(path):
+    return {p: p.read_bytes() for p in (path, *path.rglob("*")) if p.is_file()}
+
+
+@pytest.mark.parametrize("command", [["rm", "src-00000001"], ["rm", "src-00000001", "--force"],
+                                     ["clean", "--older-than", "0"], ["{repo}", "--new", "--", "true"]],
+                         ids=" ".join)
+def test_a_link_in_the_shared_directory_stops_git_from_writing(
+        linked, repo, ws, launched, capfd, command):
+    link, outside = linked
+    before = _content(outside)
+    code = cli.main([a.format(repo=repo) for a in command])
+    assert _content(outside) == before
+    assert str(link) in capfd.readouterr().err
+    assert ws.path.exists() and launched == []
+    assert code == 1
+
+
 @pytest.mark.parametrize("flags", [[], ["--json"], ["--rm"]], ids=" ".join)
 def test_a_commondir_planted_during_a_run_is_named_when_it_exits(
         repo, marker, launched, capfd, flags):

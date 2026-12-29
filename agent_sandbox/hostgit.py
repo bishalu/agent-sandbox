@@ -110,6 +110,22 @@ def run(root, *args, **env):
                GIT_DIR=git_dir, GIT_COMMON_DIR=common, GIT_WORK_TREE=root)
 
 
+def refuse_links(root):
+    """Call before making or deleting a sandbox branch. Git follows links when
+    it writes a branch, its log or the packed list, so one that an agent left
+    would make, delete or rewrite a file outside the repository."""
+    _, common = locate(root)
+    for rel in ("packed-refs", "reftable", *(top + sub for top in ("refs", "logs", "logs/refs")
+                                             for sub in ("", "/heads", "/heads/agent-sandbox"))):
+        if (common / rel).is_symlink():
+            raise RepoError(
+                f"{common / rel} is a link, and git would write through it. "
+                "A sandboxed agent can create one",
+                "See where it points. If you did not make it, delete the link and restore "
+                "what it replaced before using git in this repository.",
+            )
+
+
 def unsafe_filters(root):
     """Names of the user's configured filters that could run a file an agent edited."""
     p = run(root, "config", "-z", "--get-regexp", r"^filter\..*\.(clean|smudge|process)$")

@@ -58,6 +58,7 @@ it to. The host user, their configuration and the image are trusted.
 | Your checkout's files | the parent checkout is not mounted, only `.git` and the worktree | `test_default_command_is_exactly_this` |
 | Git settings and hooks of the repository | read-only mounts over the paths git takes commands from | `test_git_commits_inside_while_the_overlays_refuse_writes` |
 | The tool's own git commands on the host | directories named explicitly; hooks, file monitor, submodules and repository filters off for files an agent can edit | `test_nothing_the_agent_plants_runs_when_the_host_cleans_up` |
+| Host files, when the tool makes or deletes a branch | a link in the shared `.git` stops it, except in the case below | `test_a_link_in_the_shared_directory_stops_git_from_writing` |
 | Host files, when the tool writes into a sandbox | folders opened by handle, links refused | `test_a_link_left_by_the_agent_is_not_followed`, `test_a_folder_swapped_for_a_link_during_the_copy_is_not_followed` |
 | API key and GitHub token | passed by name, so the value is not on the command line, in the record or in the output | `test_secrets_reach_the_container_but_no_process_listing` |
 | Unmerged work | `rm`, `clean` and `--rm` check the worktree, its checked-out commit and its branch, and keep what they cannot check | `tests/test_removal.py` |
@@ -70,6 +71,9 @@ The tests in `tests/integration/` need a real rootless Docker and run in CI. The
   also add a file to the shared `.git` that sends your own git to other settings, in the source repository too. The tool
   looks for that file before each of its git commands and when a run ends, then stops and names it. It cannot stop git
   you run before then. Review the work from a separate clone if you do not trust the agent.
+- **Links in the shared `.git`, while an agent runs.** Git follows links when it writes branches. The tool looks for them
+  before it makes or deletes a sandbox branch, and stops if it finds one. An agent still running in another sandbox of
+  the same repository could add one just after that look. Git you run yourself does not look at all.
 - **History.** Refs and objects of the repository are writable, because committing needs them. An agent can delete or
   rewrite branches. Run against a clone to protect them.
 - **What the agent is given.** It can read and send away the workspace, seeded secrets, your Claude login and, with
