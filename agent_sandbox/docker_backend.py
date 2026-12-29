@@ -96,7 +96,8 @@ class LocalDockerBackend(SandboxBackend):
 
     # -- argv construction ----------------------------------------------
     def build_args(self, spec, container_name):
-        """The full docker run argv. Separated out so it is testable."""
+        """The full docker run argv, without a secret's value (see
+        `Credentials.docker_args`). Separated out so it is testable."""
         if spec.network not in VALID_NETWORKS:
             raise NotImplementedYet(
                 f"unknown network policy: {spec.network}",
@@ -189,6 +190,7 @@ class LocalDockerBackend(SandboxBackend):
         suffix = f"{int(time.time())}-{os.getpid()}"
         container_name = f"agent-sandbox-{spec.sandbox_id}-{suffix}"
         args = self.build_args(spec, container_name)
+        env = {**self._env, **(spec.credentials.env if spec.credentials else {})}
 
         rec = spec.record
         started = time.time()
@@ -236,7 +238,7 @@ class LocalDockerBackend(SandboxBackend):
                     timer = threading.Timer(timeout, _kill)
                     timer.daemon = True
                     timer.start()
-                proc = subprocess.Popen(["docker"] + args, env=self._env)
+                proc = subprocess.Popen(["docker"] + args, env=env)
                 if admitted:
                     admitted.release_when_visible(container_name, self.container_exists)
                 exit_code = proc.wait()
@@ -250,7 +252,7 @@ class LocalDockerBackend(SandboxBackend):
                     out_f = err_f = None
 
                 proc = subprocess.Popen(
-                    ["docker"] + args, env=self._env,
+                    ["docker"] + args, env=env,
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 )
                 if admitted:

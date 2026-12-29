@@ -12,17 +12,20 @@ Claude Code only loads a plugin that is both installed and enabled.
 
 Nothing here is a credential: the cache holds skill files and manifests.
 The registries are copied, never mounted, so the sandbox can write its own
-plugin state without touching the host's. Mirroring runs on every `run` and
+plugin state without touching the host's. The agent can also leave links there,
+so the copies go through `safefs`. Mirroring runs on every `run` and
 `enter`, so a plugin installed on the host after the sandbox was created shows
 up on the next start. `mirror_plugins: false` in config.json turns it off.
 """
 
+import io
 import json
 import os
 import pathlib
-import shutil
+import stat
+import sys
 
-from . import config
+from . import config, safefs
 from .mounts import Mount
 
 HOST_PLUGINS = config.HOME / ".claude" / "plugins"
@@ -87,21 +90,48 @@ def sync(home, cfg):
     """Copy the registries and merge enabledPlugins into the sandbox settings.
 
     Returns the list of plugin names enabled, for disclosure. Idempotent.
+    A link or a special file where one of these files goes is left alone: the
+    sandbox starts with its plugins as they were, and a warning names the path.
     """
     if not enabled(cfg) or not (HOST_PLUGINS / "installed_plugins.json").is_file():
         return []
-    dest = home.claude / "plugins"
-    dest.mkdir(mode=0o700, exist_ok=True)
+    try:
+        merged = _write(home.claude)
+    except safefs.Refused as e:
+        print(f"agent-sandbox: warning: plugins not mirrored: {e}", file=sys.stderr)
+        return []
+    return sorted(k for k, v in merged.items() if v)
+
+
+def _write(claude):
+    """Update the sandbox's ~/.claude; returns its enabledPlugins map."""
+    # All three are looked at before any is written, so a refusal changes nothing.
+    settings, mode = {}, 0o644
+    try:
+        with safefs.open_beneath(claude, "settings.json") as f:
+            mode = _mode(f)
+            settings = json.load(f)
+    except (FileNotFoundError, ValueError):
+        pass
+    for name in REGISTRIES:
+        try:
+            safefs.open_beneath(claude, f"plugins/{name}").close()
+        except FileNotFoundError:
+            pass
+
     for name in REGISTRIES:
         src = HOST_PLUGINS / name
         if src.is_file():
-            shutil.copy2(src, dest / name)
-    enabled_map = _load(HOST_SETTINGS).get("enabledPlugins", {}) or {}
-    settings_file = home.claude / "settings.json"
-    settings = _load(settings_file)
+            with open(src, "rb") as f:
+                safefs.write_beneath(claude, f"plugins/{name}", f, _mode(f), folder_mode=0o700)
     merged = dict(settings.get("enabledPlugins", {}) or {})
-    merged.update(enabled_map)
+    merged.update(_load(HOST_SETTINGS).get("enabledPlugins", {}) or {})
     if merged != settings.get("enabledPlugins"):
         settings["enabledPlugins"] = merged
-        settings_file.write_text(json.dumps(settings, indent=2) + "\n")
-    return sorted(k for k, v in merged.items() if v)
+        text = json.dumps(settings, indent=2) + "\n"
+        safefs.write_beneath(claude, "settings.json", io.BytesIO(text.encode()), mode)
+    return merged
+
+
+def _mode(f):
+    return stat.S_IMODE(os.fstat(f.fileno()).st_mode)

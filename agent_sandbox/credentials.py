@@ -13,6 +13,11 @@ history, MCP server config, and machine/account identifiers; that is
 information exposure even read-only, so it requires an explicit flag.
 
 Nothing is ever baked into the image, and nothing is copied into the repo.
+
+A key or token given as a variable is named on the docker command line and its
+value passed through that process's environment, because any user of the
+machine can list command lines. Docker still stores the value, in the
+container's configuration, for as long as the container exists.
 """
 
 import json
@@ -38,17 +43,19 @@ class Credentials:
 
     def __init__(self):
         self.mounts = []        # list of mounts.Mount
-        self.env = {}           # env vars passed with -e
+        self.env = {}           # secret env vars, passed by name with -e
         self.exposed = []       # human-readable disclosure lines
         self.layer = None       # which ladder rung was used
         self.claude_available = False
         self.github = False
 
     def docker_args(self):
-        """The variables only; mounts.complete() carries the files."""
+        """The variables' names only. Docker takes the values from its own
+        environment, so whoever runs the command adds `env` to it.
+        mounts.complete() carries the files."""
         args = []
-        for k, v in self.env.items():
-            args += ["-e", f"{k}={v}"]
+        for name in self.env:
+            args += ["-e", name]
         return args
 
     def describe(self):
@@ -139,7 +146,8 @@ def resolve(sandbox_dir=None, with_github=False, with_full_claude_state=False,
         c.layer = 3
         c.claude_available = True
         c.exposed.append(
-            "ANTHROPIC_API_KEY (environment variable, value not written to disk)")
+            "ANTHROPIC_API_KEY (environment variable; Docker stores the value "
+            "while the container exists)")
 
     elif with_full_claude_state:
         # Layer 4: explicit opt-in only.
@@ -188,7 +196,8 @@ def resolve(sandbox_dir=None, with_github=False, with_full_claude_state=False,
         c.layer = 3
         c.claude_available = True
         c.exposed.append(
-            "ANTHROPIC_API_KEY (environment variable, value not written to disk)")
+            "ANTHROPIC_API_KEY (environment variable; Docker stores the value "
+            "while the container exists)")
     else:
         c.layer = 0
         c.claude_available = False

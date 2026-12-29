@@ -6,6 +6,7 @@ warning names the path only, never its contents.
 """
 
 import json
+import os
 import shutil
 import subprocess
 
@@ -170,3 +171,38 @@ def test_symlinked_seed_directory_is_never_written_through(repo, ws, tmp_path):
     result = worktree.seed(ws, ["secrets"])
     assert list(outside.iterdir()) == []
     assert result.kept == ["secrets/a"]
+
+
+def test_a_seeded_env_keeps_its_private_permissions(repo, ws):
+    env = repo / ".env"
+    env.write_text("KEY=old\n")
+    env.chmod(0o600)
+    worktree.seed(ws, [".env"])
+    assert (ws.path / ".env").stat().st_mode & 0o777 == 0o600
+    env.write_text("KEY=rotated\n")
+    worktree.seed(ws, [".env"])
+    assert (ws.path / ".env").read_text() == "KEY=rotated\n"
+    assert (ws.path / ".env").stat().st_mode & 0o777 == 0o600
+
+
+def test_a_folder_swapped_for_a_link_during_the_copy_is_not_followed(
+        repo, ws, tmp_path, monkeypatch):
+    """A second start seeds a sandbox whose agent is running."""
+    (repo / "secrets").mkdir()
+    (repo / "secrets" / "a").write_text("a1\n")
+    (ws.path / "secrets").mkdir()
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    swapped = []
+    real_open = os.open
+
+    def swap_before_writing(path, flags, *args, **kw):
+        if flags & os.O_CREAT and not swapped:
+            swapped.append((ws.path / "secrets").rename(ws.path / "moved"))
+            (ws.path / "secrets").symlink_to(outside)
+        return real_open(path, flags, *args, **kw)
+
+    monkeypatch.setattr(os, "open", swap_before_writing)
+    worktree.seed(ws, ["secrets"])
+    assert swapped and (ws.path / "moved" / "a").read_text() == "a1\n"
+    assert list(outside.iterdir()) == []

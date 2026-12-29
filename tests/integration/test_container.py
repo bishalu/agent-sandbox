@@ -1,6 +1,10 @@
 """What Docker really enforces, seen from inside a sandbox."""
 
+import hashlib
+import os
 import re
+import subprocess
+import time
 
 # CHOWN, DAC_OVERRIDE, FOWNER, FSETID, SETGID, SETUID: bits 0, 1, 3, 4, 6, 7.
 SIX_CAPABILITIES = "00000000000000db"
@@ -155,3 +159,38 @@ def test_a_process_over_the_process_limit_is_refused(host):
 def test_the_cpu_limit_reaches_the_kernel(host):
     _, out = host.run("cat /sys/fs/cgroup/cpu.max", "--cpus", "1")
     assert out.split() == ["100000", "100000"]
+
+
+def test_secrets_reach_the_container_but_no_process_listing(host):
+    key, token = "fake-api-key-value", "fake-github-token-value"
+    (host.home / ".claude" / ".credentials.json").unlink()      # so the key is used
+    gh = host.home / "bin" / "gh"
+    gh.parent.mkdir()
+    gh.write_text(f"#!/bin/sh\necho {token}\n")
+    gh.chmod(0o755)
+    # The command is itself in the listing, so it knows the values by digest only.
+    expected = hashlib.sha256(f"{key} {token} {token}".encode()).hexdigest()
+    p = host.start(
+        "run", str(host.repo), "--new", "--json", "--image", host.image, "--with-github-auth",
+        "--cpus", "1", "--memory", "512m", "--timeout", "2m", "--", "bash", "-c", f"""
+            got=$(printf '%s' "$ANTHROPIC_API_KEY $GH_TOKEN $GITHUB_TOKEN" | sha256sum)
+            test "${{got%% *}}" = {expected} || exit 9
+            touch /workspace/received
+            until test -e /workspace/listed; do sleep 0.1; done""",
+        PATH=f"{gh.parent}{os.pathsep}{os.environ['PATH']}", ANTHROPIC_API_KEY=key)
+    received = []
+    while not received and p.poll() is None:            # --timeout ends a run that hangs
+        time.sleep(0.1)
+        received = list(host.home.glob("agent-sandbox/worktrees/*/received"))
+    listing = subprocess.run(["ps", "-eww", "-o", "args="], check=True,
+                             capture_output=True, text=True).stdout
+    if received:
+        received[0].with_name("listed").touch()
+    out, err = p.communicate()
+    assert received and p.returncode == 0, out + err
+    docker = [line for line in listing.splitlines()
+              if line.startswith("docker run ") and "-e ANTHROPIC_API_KEY " in line]
+    assert docker, listing                              # the listing does show the command
+    (record,) = host.home.glob("agent-sandbox/runs/*/run.json")
+    for text in (listing, record.read_text(), out, err):
+        assert key not in text and token not in text

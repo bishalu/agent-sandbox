@@ -14,9 +14,10 @@ import pathlib
 import re
 import secrets
 import shutil
+import stat
 import sys
 
-from . import config, gitdir, hostgit, state
+from . import config, gitdir, hostgit, safefs, state
 from .errors import LockHeld, RepoError, WorktreeError
 from . import locks
 from .locks import PidLock
@@ -168,12 +169,29 @@ class SeedResult(tuple):
         return self[1]
 
 
-def _sha256(path):
+def _sha256(f):
     h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
+    for chunk in iter(lambda: f.read(1 << 20), b""):
+        h.update(chunk)
     return h.hexdigest()
+
+
+def _refresh(top, rel, source, recorded, first):
+    """Copy the open host file `source` to `rel` in the worktree `top`. Returns
+    its sha256, or None when what is there is the run's and was kept."""
+    digest = _sha256(source)
+    source.seek(0)
+    try:
+        try:
+            with safefs.open_beneath(top, rel) as have:
+                if not first and _sha256(have) not in (recorded, digest):
+                    return None
+        except FileNotFoundError:
+            pass
+        safefs.write_beneath(top, rel, source, stat.S_IMODE(os.fstat(source.fileno()).st_mode))
+    except safefs.Refused:
+        return None                 # a link or a folder the run put there
+    return digest
 
 
 def _seed_files(src, rel):
@@ -274,26 +292,14 @@ def seed(ws, paths, manifest=None):
             continue
         placed = False
         for src_file, frel in _seed_files(src, rel):
-            dest = ws.path / frel
-            if not _within(wt, dest.parent):
-                changed = True            # a parent was swapped for a link out of the worktree
-            elif dest.is_symlink() or dest.exists():
-                if dest.is_symlink() or not dest.is_file():
-                    changed = True        # never write through a link or over a directory
-                elif first:
-                    changed = False
-                else:
-                    have = _sha256(dest)
-                    changed = have != recorded.get(frel) and have != _sha256(src_file)
-            else:
-                changed = False
-            if changed:
+            real = src_file.resolve()
+            with safefs.open_beneath(real.parent, real.name) as source:
+                digest = _refresh(wt, frel, source, recorded.get(frel), first)
+            if digest is None:
                 kept.append(frel)
                 warnings.append(f"worktree_seed: kept run-modified seed path {frel}")
                 continue
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src_file, dest)
-            recorded[frel] = _sha256(dest)
+            recorded[frel] = digest
             placed = True
         if placed:
             copied.append(rel)
@@ -302,12 +308,6 @@ def seed(ws, paths, manifest=None):
     tmp.write_text(json.dumps({"version": 1, "files": recorded}, indent=2, sort_keys=True) + "\n")
     os.replace(tmp, manifest)
     return SeedResult(copied, warnings, kept)
-
-
-def _within(top, d):
-    """`d` (existing or not) resolves to `top` or below it."""
-    real = pathlib.Path(d).resolve()
-    return real == top or top in real.parents
 
 
 def reopen(sandbox_id):

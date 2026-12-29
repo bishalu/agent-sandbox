@@ -55,13 +55,19 @@ class Host:
         return subprocess.run(["git", "-C", str(self.repo), *args], check=True,
                               capture_output=True, text=True).stdout
 
-    def tool(self, *args):
-        """Run the command line tool against this home."""
-        env = {"PATH": os.environ["PATH"], "HOME": str(self.home)}
+    def start(self, *args, **env):
+        """Start the command line tool against this home, with `env` added."""
+        env = {"PATH": os.environ["PATH"], "HOME": str(self.home), **env}
         if "DOCKER_HOST" in os.environ:
             env["DOCKER_HOST"] = os.environ["DOCKER_HOST"]
-        return subprocess.run([sys.executable, "-m", "agent_sandbox", *args],
-                              env=env, capture_output=True, text=True)
+        return subprocess.Popen([sys.executable, "-m", "agent_sandbox", *args], env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    def tool(self, *args):
+        """Run the command line tool against this home and wait for it."""
+        p = self.start(*args)
+        out, err = p.communicate()
+        return subprocess.CompletedProcess(p.args, p.returncode, out, err)
 
     def run(self, script, *flags):
         """Run a bash script in a new sandbox: (result, everything it printed)."""

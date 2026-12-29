@@ -40,14 +40,13 @@ or a repository that is itself a linked worktree keeps the 1.0 behaviour
 (no git mounts) with a warning, rather than failing after the branch exists.
 """
 
+import io
 import os
 import pathlib
 import secrets
-import stat
 import sys
-import tempfile
 
-from . import config, hostgit
+from . import config, hostgit, safefs
 from .errors import MountError
 from .mounts import Mount
 
@@ -174,15 +173,10 @@ def repair_pointers(workspace, common):
 def _read_pointer(path):
     """The file's text without its line end; None when it is not a plain file."""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with safefs.open_beneath(path.parent, path.name) as f:
+            return f.read(65536).rstrip(b"\r\n")
     except OSError:
         return None
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return None
-        return os.read(fd, 65536).rstrip(b"\r\n")
-    finally:
-        os.close(fd)
 
 
 def _replace_pointer(path, content):
@@ -193,11 +187,7 @@ def _replace_pointer(path, content):
         if path.is_dir() and not path.is_symlink():
             kept = path.with_name(f"{path.name}.replaced-{secrets.token_hex(4)}")
             path.rename(kept)
-        fd, tmp = tempfile.mkstemp(prefix=f"{path.name}.", dir=path.parent)
-        with open(fd, "wb") as f:
-            f.write(content)
-            os.fchmod(fd, 0o644)
-        os.replace(tmp, path)
+        safefs.write_beneath(path.parent, path.name, io.BytesIO(content), 0o644)
     except OSError as e:
         raise MountError(
             f"{path} was changed so that git would look elsewhere for its settings, "
