@@ -22,6 +22,7 @@ import subprocess
 
 from . import config
 from .errors import CredentialError
+from .mounts import Volume
 
 CLAUDE_DIR = config.HOME / ".claude"
 CREDENTIALS_FILE = CLAUDE_DIR / ".credentials.json"
@@ -36,7 +37,7 @@ class Credentials:
     """Resolved credential plan: docker mounts, env vars, and a disclosure."""
 
     def __init__(self):
-        self.mounts = []        # list of docker -v arguments
+        self.mounts = []        # list of mounts.Mount
         self.env = {}           # env vars passed with -e
         self.exposed = []       # human-readable disclosure lines
         self.layer = None       # which ladder rung was used
@@ -44,9 +45,8 @@ class Credentials:
         self.github = False
 
     def docker_args(self):
+        """The variables only; mounts.complete() carries the files."""
         args = []
-        for m in self.mounts:
-            args += ["-v", m]
         for k, v in self.env.items():
             args += ["-e", f"{k}={v}"]
         return args
@@ -107,6 +107,11 @@ def _sanitized_claude_config(dest_dir):
     return path
 
 
+def _login_mount():
+    return Volume(CREDENTIALS_FILE, f"{CONTAINER_HOME}/.claude/.credentials.json",
+                  read_only=True, purpose="claude-login")
+
+
 def resolve(sandbox_dir=None, with_github=False, with_full_claude_state=False,
             force_layer=None, agent_home=None):
     """Build the credential plan for one run.
@@ -143,8 +148,9 @@ def resolve(sandbox_dir=None, with_github=False, with_full_claude_state=False,
                 f"{CLAUDE_STATE_FILE} does not exist",
                 "Log in with `claude` on the host first.",
             )
-        c.mounts.append(f"{CREDENTIALS_FILE}:{CONTAINER_HOME}/.claude/.credentials.json:ro")
-        c.mounts.append(f"{CLAUDE_STATE_FILE}:{CONTAINER_HOME}/.claude.json:ro")
+        c.mounts.append(_login_mount())
+        c.mounts.append(Volume(CLAUDE_STATE_FILE, f"{CONTAINER_HOME}/.claude.json",
+                               read_only=True, purpose="claude-state"))
         c.layer = 4
         c.claude_available = True
         c.exposed.append(f"{CREDENTIALS_FILE} (read-only) — Claude OAuth token")
@@ -154,7 +160,7 @@ def resolve(sandbox_dir=None, with_github=False, with_full_claude_state=False,
 
     elif CREDENTIALS_FILE.exists():
         # Layer 1: the credential file alone. Preferred.
-        c.mounts.append(f"{CREDENTIALS_FILE}:{CONTAINER_HOME}/.claude/.credentials.json:ro")
+        c.mounts.append(_login_mount())
         c.layer = 1
         c.claude_available = True
         c.exposed.append(f"{CREDENTIALS_FILE} (read-only) — Claude OAuth token only")
@@ -170,7 +176,8 @@ def resolve(sandbox_dir=None, with_github=False, with_full_claude_state=False,
                 "trust only, no host project data)")
         elif sandbox_dir:
             cfg = _sanitized_claude_config(pathlib.Path(sandbox_dir))
-            c.mounts.append(f"{cfg}:{CONTAINER_HOME}/.claude.json:ro")
+            c.mounts.append(Volume(cfg, f"{CONTAINER_HOME}/.claude.json",
+                                   read_only=True, purpose="claude-config"))
             c.layer = 2
             c.exposed.append(
                 f"{cfg} (read-only) — generated minimal Claude config "

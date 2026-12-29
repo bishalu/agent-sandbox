@@ -131,22 +131,11 @@ class LocalDockerBackend(SandboxBackend):
         args += ["--label", f"{config.LABEL_MANAGED}=true"]
         args += ["--label", f"{config.LABEL_ID}={spec.sandbox_id}"]
 
-        # --- workspace: the only host path mounted read-write (R-05) ---
-        args += ["-v", f"{spec.workspace.path}:/workspace"]
+        # --- every host path the container sees (R-05, R-16..R-18) ---
+        # Docker orders mounts by destination, so a nested read-only file
+        # (credentials) still layers correctly on top of a read-write parent.
         args += ["-w", "/workspace"]
-
-        # --- shared package caches, never the host's real caches (R-05) ---
-        args += ["-v", f"{config.CACHE / 'npm'}:/root/.npm"]
-        args += ["-v", f"{config.CACHE / 'pnpm'}:/root/.local/share/pnpm/store"]
-        args += ["-v", f"{config.CACHE / 'pip'}:/root/.cache/pip"]
-        args += ["-v", f"{config.CACHE / 'uv'}:/root/.cache/uv"]
-
-        # --- declared mounts: agent home, skills, git common dir (R-16..R-18) ---
-        # Rendered with --mount so a missing host source is an error, never a
-        # silently created empty directory. Docker orders mounts by
-        # destination, so a nested read-only file (credentials) still layers
-        # correctly on top of a read-write parent declared here.
-        args += mounts.render(spec.mounts)
+        args += mounts.render(mounts.complete(spec.workspace, spec.mounts, spec.credentials))
 
         # --- read-only root, an independent option (R-05) ---
         if spec.read_only_root:
@@ -156,7 +145,7 @@ class LocalDockerBackend(SandboxBackend):
             # HOME must stay writable for package managers and agent state.
             args += ["--tmpfs", "/root:rw,exec,nosuid,size=1g"]
 
-        # --- credentials (R-07) ---
+        # --- credential variables (R-07) ---
         if spec.credentials:
             args += spec.credentials.docker_args()
 

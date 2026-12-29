@@ -43,7 +43,7 @@ class RunRecord:
             "resources": None,
             "credentials": None,
             "agent_home": None,        # runs/<id>/agent-home (R-18)
-            "mounts": [],              # every declared bind mount (R-16)
+            "mounts": [],              # every bind mount (R-16)
             "trusted_mounts": [],      # the git common-dir set, rw into host state (R-20)
             "tags": {},                # --tag key=value, e.g. unit and milestone
             "admission": None,         # the effective numbers and sources (R4)

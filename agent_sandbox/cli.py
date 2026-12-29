@@ -81,9 +81,9 @@ def _mode_runtime(mode, gvisor):
     return "runc"
 
 
-def _describe_plan(plan):
-    """Disclose every declared mount and every warning before the container starts."""
-    for m in plan.mounts:
+def _describe_plan(plan, mounted):
+    """Disclose every mount and every warning before the container starts."""
+    for m in mounted:
         _eprint(f"[{PROG}] mount: {m.host} → {m.container} ({m.to_dict()['mode']}, {m.purpose})")
     for w in plan.warnings:
         _eprint(f"{PROG}: warning: {w}")
@@ -219,6 +219,7 @@ def cmd_run(args, command):
             agent_home=home,
         )
         plan = mounts.plan_for(ws, cfg, home, resources=res)
+        mounted = mounts.complete(ws, plan.mounts, creds)
 
         rec.update(
             repo=ws.repo, workspace=str(ws.path), workspace_kind=ws.kind,
@@ -226,7 +227,7 @@ def cmd_run(args, command):
             runtime=_mode_runtime(mode, args.experimental_gvisor),
             network=network, image=img, resources=res.to_dict(),
             credentials=creds.to_dict(), agent_home=str(home.path),
-            mounts=[m.to_dict() for m in plan.mounts],
+            mounts=[m.to_dict() for m in mounted],
             trusted_mounts=[m.to_dict() for m in plan.trusted],
         ).save()
 
@@ -250,7 +251,7 @@ def cmd_run(args, command):
                 _eprint(f"{PROG}: warning: {w}")
             if mirrored:
                 _eprint(f"[{PROG}] plugins: {len(mirrored)} mirrored from the host, read-only")
-            _describe_plan(plan)
+            _describe_plan(plan, mounted)
 
         spec = SandboxSpec(
             sandbox_id=ws.sandbox_id, workspace=ws, command=command,
@@ -340,10 +341,11 @@ def cmd_enter(args, command):
         agent_home=home,
     )
     plan = mounts.plan_for(ws, cfg, home, resources=res)
+    mounted = mounts.complete(ws, plan.mounts, creds)
     rec.update(resources=res.to_dict(), credentials=creds.to_dict(),
                mode=mode, network=network, image=img, tags=tags,
                agent_home=str(home.path),
-               mounts=[m.to_dict() for m in plan.mounts],
+               mounts=[m.to_dict() for m in mounted],
                trusted_mounts=[m.to_dict() for m in plan.trusted]).save()
 
     if not args.json:
@@ -355,7 +357,7 @@ def cmd_enter(args, command):
             _eprint(f"{PROG}: warning: {w}")
         if mirrored:
             _eprint(f"[{PROG}] plugins: {len(mirrored)} mirrored from the host, read-only")
-        _describe_plan(plan)
+        _describe_plan(plan, mounted)
 
     spec = SandboxSpec(
         sandbox_id=args.sandbox_id, workspace=ws, command=command,

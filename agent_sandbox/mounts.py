@@ -11,13 +11,16 @@ Credentials keep their own module and disclosure ladder (credentials.py);
 this module owns the non-credential mounts: the persistent agent home, skill
 directories, and the git common directory with its overlays. `plan_for()`
 composes them for both `run` and `enter`, so the two entry points cannot
-drift apart.
+drift apart. `complete()` adds the workspace, the package caches and the
+credentials: the one list the docker command, the printed summary and the run
+record all use.
 """
 
 import os
 import pathlib
 import subprocess
 
+from . import config
 from .errors import MountError
 
 # Where the container's HOME lives; mirrors credentials.CONTAINER_HOME.
@@ -56,6 +59,28 @@ class Mount:
                 "the entry. agent-sandbox never creates a mount source implicitly.",
             )
         return self
+
+
+class Volume(Mount):
+    """A mount rendered as `-v`, so Docker creates a missing source: a deleted
+    package cache comes back empty instead of failing the run."""
+
+    def docker_args(self):
+        return ["-v", f"{self.host}:{self.container}" + (":ro" if self.read_only else "")]
+
+
+def complete(workspace, declared, credentials=None):
+    """Every host path one container sees. A path missing here is not mounted."""
+    out = [Volume(workspace.path, "/workspace", purpose="workspace")]
+    # Shared between sandboxes, never the host's real caches (R-05).
+    for name, target in (("npm", ".npm"), ("pnpm", ".local/share/pnpm/store"),
+                         ("pip", ".cache/pip"), ("uv", ".cache/uv")):
+        out.append(Volume(config.CACHE / name, f"{CONTAINER_HOME}/{target}",
+                          purpose="package-cache"))
+    out += declared or []
+    if credentials:
+        out += credentials.mounts
+    return out
 
 
 def render(mounts):
@@ -139,8 +164,7 @@ def skill_mounts(cfg):
     be a directory, and lands at skills/<basename>. Two entries with the same
     basename would shadow each other, so that is an error too.
     """
-    from . import config as _config
-    raw = _config.resolve("skill_mounts", None, cfg) or []
+    raw = config.resolve("skill_mounts", None, cfg) or []
     if not isinstance(raw, list):
         raise MountError(
             f"skill_mounts in config.json must be a list of paths, got {type(raw).__name__}",
