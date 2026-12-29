@@ -1,4 +1,4 @@
-"""resources: thread caps derived from the CPU limit (R10, KTD6), and their
+"""resources: thread caps derived from the CPU limit, and their
 route into every container's env through mounts.plan_for and the doctor's
 probe-output check. Pure: no Docker, no git."""
 

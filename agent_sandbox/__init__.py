@@ -1,6 +1,6 @@
 """agent-sandbox: a local execution substrate for coding agents.
 
-Library entry points, so another program (e.g. SSSF) can drive the substrate
+Library entry points, so another program can drive the substrate
 without going through the CLI:
 
     from agent_sandbox import (SandboxSpec, LocalDockerBackend, ResourceConfig,

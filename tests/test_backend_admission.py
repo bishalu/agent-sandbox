@@ -1,6 +1,6 @@
 """The backend's admission window: what `acquire` hands over must be
 released on every exit path, including a record write that fails between
-the decision and the container (KTD1, KTD2).
+the decision and the container.
 
 No Docker: preflight, argv construction and the admission decision are all
 stubbed; the run never reaches subprocess.

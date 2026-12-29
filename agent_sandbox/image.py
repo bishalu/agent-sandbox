@@ -1,4 +1,4 @@
-"""Base image build and fingerprinting (spec R-11).
+"""Base image build and fingerprinting.
 
 Every file under agent_sandbox/image/ (Dockerfile, lockfiles, template files)
 is hashed; a changed hash or a missing image triggers a rebuild. This avoids
@@ -74,7 +74,7 @@ def _running(rows):
 
 
 def refuse_build_while_running(list_containers=None, force=False):
-    """Refuse an image build while any managed container runs (R10, KTD7).
+    """Refuse an image build while any managed container runs.
 
     One helper for both build paths: `cmd_build` calls it before `build()`,
     `ensure()` before a fingerprint-triggered rebuild. A build beside a
@@ -136,11 +136,11 @@ def build(no_cache=False, quiet=False, stream=True):
 
 
 def ensure(image=None, quiet=False, *, list_containers=None, force=False):
-    """Auto-build transparently on first use (R-11), unless a sandbox runs.
+    """Auto-build transparently on first use, unless a sandbox runs.
 
     A stale fingerprint on a launch used to rebuild beside whatever was
     running; now it fails fast through `refuse_build_while_running` with the
-    remedy, and `force` (the CLI's --force-build) is the way past (KTD7).
+    remedy, and `force` (the CLI's --force-build) is the way past.
     A custom image is never built, only checked for.
     """
     image = image or config.IMAGE_NAME

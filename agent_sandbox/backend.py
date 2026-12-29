@@ -1,11 +1,7 @@
-"""Backend interface (spec R-12).
+"""Backend interface.
 
-The CLI is one caller. SSSF will be another, calling this directly without
-going through argparse. Keeping the contract here — spec in, result out —
-is what makes that possible later without a rewrite.
-
-Only LocalDockerBackend is implemented. ExeBackend and MicroVMBackend are
-deliberately NOT built.
+The CLI is one caller; another program can call this directly without going
+through argparse. LocalDockerBackend is the only implementation.
 """
 
 import abc
@@ -34,7 +30,7 @@ class SandboxSpec:
         self.record = record                # RunRecord, for logs/metadata
         # Non-credential bind mounts (agent home, skills, git common dir): a
         # list of mounts.Mount, rendered with --mount so a missing host path
-        # fails loudly (R-16).
+        # fails loudly.
         self.mounts = list(mounts or [])
         # False in --json mode: container output goes to the run logs only, so
         # it cannot interleave with the structured result on stdout.

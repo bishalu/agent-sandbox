@@ -1,4 +1,4 @@
-"""Removal and disk hygiene (spec R-14).
+"""Removal and disk hygiene.
 
 Targeted by design. `clean --docker` prunes dangling images, build cache, and
 stopped containers carrying this tool's label — never unrelated containers,
@@ -77,7 +77,7 @@ def survey(older_than_days=14, containers=None, pid_alive=None):
 
 
 def clean(older_than_days=14, force=False, dry_run=False):
-    """Age-based sweep that never silently discards useful work (R-14).
+    """Age-based sweep that never silently discards useful work.
 
     `force` discards work, but never removes a sandbox in use. Both are checked
     again at each removal, since the survey may be minutes old by then.

@@ -90,6 +90,6 @@ Two WSL2 traps, both caught by `doctor`: the generated `docker.service` inherits
 
 ## The rest
 
-`SPEC.md` is the requirement list, R-01 to R-23. `REVIEW.md` records evidence for every one, plus the deviations and why. `PLAN.md` is the build order. The package is a library too: `SandboxBackend` has one implementation, and the seams for another are already separate.
+[docs/design.md](docs/design.md) explains how it works, what it protects and what it does not, and why it is built this way. The package is a library too: `SandboxBackend` has one implementation, and the seams for another are already separate.
 
 `fast` and `safe` modes are identical today. gVisor cannot enforce cgroup limits on this machine, so it is opt-in through `--experimental-gvisor` rather than the default.

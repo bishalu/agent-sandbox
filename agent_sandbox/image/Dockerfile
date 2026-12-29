@@ -60,7 +60,7 @@ RUN curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-$(uname -m).zip" -
 
 # Terraform, from HashiCorp's apt repository. Tools an agent installs into the
 # container at run time do not survive a restart; only the worktree and the
-# agent home persist, so anything a milestone needs on PATH belongs here.
+# agent home persist, so anything an agent needs on PATH belongs here.
 RUN curl -fsSL https://apt.releases.hashicorp.com/gpg \
         | gpg --dearmor -o /usr/share/keyrings/hashicorp-archive-keyring.gpg \
     && echo "deb [signed-by=/usr/share/keyrings/hashicorp-archive-keyring.gpg] https://apt.releases.hashicorp.com $(. /etc/os-release && echo $VERSION_CODENAME) main" \
@@ -114,8 +114,8 @@ RUN printf '%s\n' \
     && printf '\n. /etc/profile.d/agent-sandbox-dotenv.sh\n' >> /root/.bashrc
 
 # Unprivileged user available on request. uid 1000 matches the common host uid.
-# Playwright's Chromium and its system libraries, for frontend milestones that
-# measure their exit criteria in a browser (vibeset-dj demo, appendix 10 item 3).
+# Playwright's Chromium and its system libraries, for agents that
+# check a frontend in a browser.
 # Installed system-wide before the agent user exists, so every user finds it.
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
 RUN npx --yes playwright@latest install --with-deps chromium \

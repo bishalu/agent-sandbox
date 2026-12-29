@@ -1,4 +1,4 @@
-"""LocalDockerBackend: rootless Docker execution (spec R-02, R-05, R-06).
+"""LocalDockerBackend: rootless Docker execution.
 
 Hardening applied to every run, in every mode:
   - rootless daemon only (a rootful daemon is refused outright)
@@ -40,7 +40,7 @@ class LocalDockerBackend(SandboxBackend):
 
     def __init__(self, strict_caps=False, force_admission=False, wait=True):
         self.strict_caps = strict_caps
-        # Admission (KTD1) is decided here, per run, so every library caller
+        # Admission is decided here, per run, so every library caller
         # passes through it; `force_admission` is the documented bypass that
         # doctor's probe uses, `wait=False` turns a wait into a refusal.
         self.force_admission = force_admission
@@ -104,7 +104,7 @@ class LocalDockerBackend(SandboxBackend):
                 f"Valid values: {', '.join(VALID_NETWORKS)}.",
             )
         if spec.network == "restricted":
-            # Never silently downgrade to full (R-06).
+            # Never silently downgrade to full.
             raise NotImplementedYet(
                 "network policy 'restricted' is not implemented yet",
                 "Use --network full (default) or --network none. "
@@ -114,31 +114,31 @@ class LocalDockerBackend(SandboxBackend):
 
         args = ["run", "--rm", "--name", container_name]
 
-        # --- hardening (R-02) ---
+        # --- hardening ---
         args += ["--security-opt", "no-new-privileges"]
         args += ["--cap-drop", "ALL"]
         if not self.strict_caps:
             for cap in DEFAULT_CAP_ADD:
                 args += ["--cap-add", cap]
 
-        # --- resources (R-03) ---
+        # --- resources ---
         args += spec.resources.docker_args()
 
-        # --- network (R-06) ---
+        # --- network ---
         if spec.network == "none":
             args += ["--network", "none"]
 
-        # --- labels, so cleanup can find exactly our containers (R-14) ---
+        # --- labels, so cleanup can find exactly our containers ---
         args += ["--label", f"{config.LABEL_MANAGED}=true"]
         args += ["--label", f"{config.LABEL_ID}={spec.sandbox_id}"]
 
-        # --- every host path the container sees (R-05, R-16..R-18) ---
+        # --- every host path the container sees ---
         # Docker orders mounts by destination, so a nested read-only file
         # (credentials) still layers correctly on top of a read-write parent.
         args += ["-w", "/workspace"]
         args += mounts.render(mounts.complete(spec.workspace, spec.mounts, spec.credentials))
 
-        # --- read-only root, an independent option (R-05) ---
+        # --- read-only root, an independent option ---
         if spec.read_only_root:
             args += ["--read-only"]
             args += ["--tmpfs", "/tmp:rw,exec,nosuid,size=2g"]
@@ -146,7 +146,7 @@ class LocalDockerBackend(SandboxBackend):
             # HOME must stay writable for package managers and agent state.
             args += ["--tmpfs", "/root:rw,exec,nosuid,size=1g"]
 
-        # --- credential variables (R-07) ---
+        # --- credential variables ---
         if spec.credentials:
             args += spec.credentials.docker_args()
 
@@ -155,18 +155,18 @@ class LocalDockerBackend(SandboxBackend):
         args += ["-e", f"AGENT_SANDBOX_ID={spec.sandbox_id}"]
         args += ["-e", "HOME=/root"]
         # IS_SANDBOX=1 is the gate Claude Code reads before refusing
-        # bypassPermissions as root; the container IS the sandbox (R-17).
+        # bypassPermissions as root; the container IS the sandbox.
         # CLAUDE_CONFIG_DIR keeps .claude.json inside the (persistent) home.
         # Both are also baked into the image; repeating them here means a
         # custom --image cannot silently drop them.
         args += ["-e", "IS_SANDBOX=1"]
-        # Non-interactive shells source the seeded /workspace/.env (R-23).
+        # Non-interactive shells source the seeded /workspace/.env.
         args += ["-e", "BASH_ENV=/etc/profile.d/agent-sandbox-dotenv.sh"]
         args += ["-e", f"CLAUDE_CONFIG_DIR={mounts.CONTAINER_HOME}/.claude"]
         for k, v in (spec.env or {}).items():
             args += ["-e", f"{k}={v}"]
 
-        # --- gVisor escape hatch (R-01) ---
+        # --- gVisor escape hatch ---
         if spec.experimental_gvisor:
             args += ["--runtime", "runsc"]
 
@@ -197,13 +197,13 @@ class LocalDockerBackend(SandboxBackend):
         if rec:
             # The launching pid and this entry's start offset in the shared
             # stdout.log let a later reconciliation tell orphaned from running
-            # and scan only this entry's own output (KTD4).
+            # and scan only this entry's own output.
             rec.add_container(container_name,
                               "runsc" if spec.experimental_gvisor else "runc",
                               spec.command or ["bash", "-l"],
                               pid=os.getpid(),
                               stdout_offset_start=self._size(rec.stdout_log))
-        # Admission (KTD1): decided here, after image, home and mounts are
+        # Admission: decided here, after image, home and mounts are
         # ready, so the window between the decision and the container's
         # existence is this function's own. None when admission is off.
         admitted = admission.acquire(spec, force=self.force_admission, wait=self.wait,
@@ -214,11 +214,10 @@ class LocalDockerBackend(SandboxBackend):
         timed_out = {"hit": False}
 
         def _kill():
-            """Hard wall-clock ceiling (R-03). Preserve the workspace.
+            """Hard wall-clock ceiling. Preserve the workspace.
 
             Stop first so the agent's own signal handlers can close their
-            traces (an SSSF run marks its session ended on SIGTERM), then
-            kill whatever is still up after the grace period (R-21).
+            traces, then kill whatever is still up after the grace period.
             """
             timed_out["hit"] = True
             subprocess.run(["docker", "stop", "-t", "30", container_name],
@@ -243,7 +242,7 @@ class LocalDockerBackend(SandboxBackend):
                     admitted.release_when_visible(container_name, self.container_exists)
                 exit_code = proc.wait()
             else:
-                # Non-interactive: tee to the terminal and to the run logs (R-09).
+                # Non-interactive: tee to the terminal and to the run logs.
                 if rec:
                     rec.dir.mkdir(parents=True, exist_ok=True)
                     out_f = open(rec.stdout_log, "ab")
@@ -298,7 +297,7 @@ class LocalDockerBackend(SandboxBackend):
                 timer.cancel()
             if admitted:
                 # Both locks: the flock if the watcher has not dropped it yet,
-                # and the project lock this run held for its whole life (KTD2).
+                # and the project lock this run held for its whole life.
                 admitted.release()
 
         status = "timed_out" if timed_out["hit"] else (

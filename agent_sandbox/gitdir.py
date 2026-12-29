@@ -1,9 +1,9 @@
-"""Git inside a worktree sandbox: the common-dir mount and its overlays (spec R-20).
+"""Git inside a worktree sandbox: the common-dir mount and its overlays.
 
 A linked worktree's `.git` is a file pointing at `<repo>/.git/worktrees/<id>`,
-and that admin dir points back at the common directory. 1.0 mounted only the
-worktree, so every git command inside the container failed. The fix is the
-narrowest mount that makes git work:
+and that admin dir points back at the common directory. With only the
+worktree mounted, every git command inside the container would fail. This is
+the narrowest mount that makes git work:
 
   <repo>/.git                     read-write, at its own host path (git
                                   follows the absolute gitdir pointer)
@@ -26,7 +26,7 @@ narrowest mount that makes git work:
 The parent checkout itself is never mounted. An overlay whose host source
 does not exist is served from an empty file or directory under
 runs/<id>/git-overlays/ so the overlay is never skipped. What stays writable
-is documented in README as the accepted residual exposure: refs and objects
+is a known limit (docs/design.md): refs and objects
 of the host repository, which an agent can create, rewrite, or delete. The
 worktree's own HEAD, index, logs and rebase state stay writable too: git
 replaces them by rename, which a file mount would block.
@@ -36,8 +36,8 @@ The pointers are also checked, and repaired, before every start and removal
 already hold a changed one.
 
 Only a repository whose common dir is `<repo>/.git` qualifies. A submodule
-or a repository that is itself a linked worktree keeps the 1.0 behaviour
-(no git mounts) with a warning, rather than failing after the branch exists.
+or a repository that is itself a linked worktree gets no git mounts and
+a warning, rather than failing after the branch exists.
 """
 
 import io

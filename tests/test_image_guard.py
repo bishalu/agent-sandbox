@@ -1,4 +1,4 @@
-"""image: the build guard (R10, KTD7). One helper both build paths call;
+"""image: the build guard. One helper both build paths call;
 `ensure` consults it before a fingerprint-triggered rebuild. The container
 list is injected, so no Docker is touched."""
 
@@ -10,7 +10,7 @@ import pytest
 from agent_sandbox import cli, config, image
 from agent_sandbox.errors import ImageError
 
-RUNNING = {"id": "abc123", "name": "agent-sandbox-vibeset-dj-0439a7a7", "status": "Up 3 hours"}
+RUNNING = {"id": "abc123", "name": "agent-sandbox-demo-0000aaaa", "status": "Up 3 hours"}
 EXITED = {"id": "def456", "name": "agent-sandbox-old-1111", "status": "Exited (0) 2 days ago"}
 
 

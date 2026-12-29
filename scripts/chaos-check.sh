@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# chaos-check.sh: the milestone-run hardening plan's success criteria as
-# numbered steps, each with one expected line. Exit non-zero on the first
-# failure, naming the step.
+# chaos-check.sh: admission control and crash detection against real
+# containers, as numbered steps, each with one expected line. Exit non-zero
+# on the first failure, naming the step.
 #
 #   THIS SCRIPT LAUNCHES CONTAINERS. It must not run while
 #   `agent-sandbox doctor --quick` reports the host disk as FAIL: on WSL the
@@ -16,23 +16,17 @@
 #   2. a second launch for the same project with --no-wait is refused with
 #      exit 3 and a JSON payload that names budget and committed
 #   3. kill the launching shell; the container survives
-#   4. kill the launcher too (so run.json is left at running, the way a dead
-#      supervisor leaves it), `docker rm -f` the container; `agent-sandbox
+#   4. kill the launcher too (so run.json is left at running, the way a crash
+#      leaves it), `docker rm -f` the container; `agent-sandbox
 #      status --json` shows crashed for it
-#   5. the driver's `resume` prints a finishing command for that sandbox
-#      (skipped with a note when the driver has no resume verb yet)
-#   6. restore config
+#   5. restore config
 #
 # Admission is enabled for the test through the environment, which the
 # config ladder (flag > env > config.json > default) puts above
 # ~/agent-sandbox/config.json; that file is never written. The scratch
 # floor is 1 GiB so a busy host does not turn step 1 into a wait.
-#
-# Driver-independent: the launches are plain `agent-sandbox run`, not
-# run-milestones.sh, so a driver regression cannot mask an admission one.
 set -euo pipefail
 
-DRIVER="${DRIVER:-$HOME/.claude/skills/milestone-supervisor/run-milestones.sh}"
 # The budget is what other containers already commit (MCP servers and the like)
 # plus one gibibyte, so exactly one 768m sandbox fits and a second is refused
 # whatever else the host runs.
@@ -93,10 +87,6 @@ trap cleanup EXIT
 git init -q -b main "$REPO"
 git -C "$REPO" config user.email "chaos@agent-sandbox.local"
 git -C "$REPO" config user.name "chaos-check"
-mkdir -p "$REPO/.milestones" "$REPO/docs/spec"
-printf 'MILESTONES_FILE=docs/spec/11-milestones.md\nREPORT_DIR=docs/reports\nGATE=true\n' \
-  > "$REPO/.milestones/config"
-printf '# Milestones\n\n## Milestone 1\n\nchaos\n' > "$REPO/docs/spec/11-milestones.md"
 printf 'chaos-check scratch repo\n' > "$REPO/README"
 git -C "$REPO" add -A
 git -C "$REPO" commit -qm "chaos-check scratch"
@@ -149,8 +139,8 @@ SHELL_PID=""
 step 3 "launching shell killed; container $CONTAINER and launcher $LAUNCHER_PID survive"
 
 # ---------------------------------------------------------------- 4. a simulated crash
-# The launcher dies without recording an exit (a dead supervisor's unit
-# stopped), then the container is removed: run.json is left at running.
+# The launcher dies without recording an exit (killed, or its
+# session ended), then the container is removed: run.json is left at running.
 kill -9 "$LAUNCHER_PID"
 LAUNCHER_PID=""
 sleep 1
@@ -168,19 +158,9 @@ else:
 [[ "$state" == crashed\ * ]] || fail 4 "status for $CONTAINER: $state (expected crashed)"
 step 4 "launcher killed, container removed; status shows $state"
 
-# ---------------------------------------------------------------- 5. resume names the finishing command
-if [[ -f "$DRIVER" ]] && grep -qE '(^|[^[:alnum:]_-])resume\)' "$DRIVER"; then
-  resume_out="$(cd "$REPO" && bash "$DRIVER" resume 2>&1 || true)"
-  printf '%s\n' "$resume_out" | grep -F "$SANDBOX_ID" | grep -q 'agent-sandbox' \
-    || fail 5 "resume printed no finishing command for $SANDBOX_ID: ${resume_out:0:600}"
-  step 5 "resume prints: $(printf '%s\n' "$resume_out" | grep -F "$SANDBOX_ID" | head -1)"
-else
-  step 5 "SKIP: $DRIVER has no resume verb yet"
-fi
-
-# ---------------------------------------------------------------- 6. restore
+# ---------------------------------------------------------------- 5. restore
 unset AGENT_SANDBOX_ADMISSION_ENABLED AGENT_SANDBOX_ADMISSION_MEMORY_BUDGET \
       AGENT_SANDBOX_ADMISSION_MEM_FLOOR_GB
-step 6 "config restored (env override dropped; ~/agent-sandbox/config.json was never written)"
+step 5 "config restored (env override dropped; ~/agent-sandbox/config.json was never written)"
 
 echo PASS

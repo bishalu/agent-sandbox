@@ -1,17 +1,17 @@
-"""The standing memory log the launcher fails closed on (R8, KTD5).
+"""The standing memory log the launcher fails closed on.
 
 A systemd user timer appends one sample a minute to `LOGS/memory.log`. Each
 line carries the boot id and a monotonic timestamp so a reader can tell a
 sample from a previous boot, or one older than it looks, apart from a fresh
 one; wall time is recorded for humans, never trusted for age. Per-container
 memory comes from each container's `memory.current` in the user's delegated
-cgroup tree because `docker stats` takes seconds on this host; it is the
+cgroup tree because `docker stats` takes seconds; it is the
 fallback only when that file is absent. Each line also carries `disk_free`
-for the host drive backing the guest and the guest root (KTD11), so the log
+for the host drive backing the guest and the guest root, so the log
 shows a disk filling up the way it shows memory going.
 
 Every reader is a parameter with a default, so the pure parts run under
-pytest without Docker or a cgroup tree (KTD9).
+pytest without Docker or a cgroup tree.
 """
 
 import dataclasses
@@ -37,7 +37,7 @@ MEMINFO_FILE = pathlib.Path("/proc/meminfo")
 # Rootless Docker puts each container in a transient scope under the user
 # manager's tree; that is where the delegated memory controller lives. With
 # admission off the scope sits under user.slice; with admission on every
-# managed container runs under agent-sandbox.slice (KTD8), so both roots are
+# managed container runs under agent-sandbox.slice, so both roots are
 # tried before the slow `docker stats` fallback.
 CGROUP_ROOT = config.user_manager_cgroup("user.slice")
 SLICE_CGROUP_ROOT = config.slice_cgroup(ResourceConfig.SLICE)
@@ -64,7 +64,7 @@ class Sample:
     mem_available: int
     swap_free: int
     containers: dict
-    # path -> free bytes, None when the path could not be read (KTD11).
+    # path -> free bytes, None when the path could not be read.
     # Empty for lines written before the field existed.
     disk_free: dict = dataclasses.field(default_factory=dict)
 
@@ -102,7 +102,7 @@ def docker_ps():
     """(full id, name) for every running container, managed or not.
 
     Full ids: the cgroup scope is `docker-<64 hex>.scope`, and the budget
-    counts every container on the host (KTD1), not only ours.
+    counts every container on the host, not only ours.
     """
     p = _docker(["ps", "--no-trunc", "--format", "{{.ID}}\t{{.Names}}"])
     if p.returncode != 0:
@@ -150,7 +150,7 @@ def parse_meminfo(text):
 def disk_free(paths, usage=shutil.disk_usage):
     """path -> free bytes for each distinct path; None where the path cannot
     be read, so a missing mount is a reading the guard refuses on, not a
-    silent skip (KTD11)."""
+    silent skip."""
     out = {}
     for path in dict.fromkeys(str(p) for p in paths):
         try:
@@ -224,7 +224,7 @@ def parse_line(line):
                 name, _, b = item.rpartition("=")
                 containers[name] = int(b)
         disks = {}
-        # Older lines have no disk_free; they still parse (KTD11 landed later).
+        # Older lines have no disk_free; they still parse.
         if fields.get("disk_free"):
             for item in fields["disk_free"].split(","):
                 path, _, b = item.rpartition("=")
@@ -336,7 +336,7 @@ def iter_samples(path):
 def minimum_since(path, since_monotonic, boot_id):
     """(smallest MemAvailable, its wall time) over this boot's samples at or
     after `since_monotonic`; None when there are none. This is the number
-    that settles whether a run starved the host (R8)."""
+    that settles whether a run starved the host."""
     best = None
     for s in iter_samples(path):
         if s.boot_id != boot_id or s.monotonic < since_monotonic:

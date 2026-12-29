@@ -1,8 +1,8 @@
-"""Command-line surface (spec R-08).
+"""Command-line surface.
 
 Deliberately thin: argparse wiring and presentation only. Every decision
-lives in a module that can be called as a library, so SSSF can drive the same
-substrate without going through this file (R-12).
+lives in a module that can be called as a library, so another program can
+drive the same substrate without going through this file.
 """
 
 import argparse
@@ -14,15 +14,15 @@ import pathlib
 import re
 import sys
 
-from . import (admission, agent_home, cleanup, config, credentials, doctor, gitdir,
+from . import (admission, agent_home, cleanup, config, credentials, doctor,
                hostgit, memlog, plugins, image, mounts, resources, state, worktree)
 from .backend import SandboxSpec
 from .docker_backend import LocalDockerBackend
-from .errors import AdmissionRefused, AdmissionTimeout, SandboxError
+from .errors import AdmissionRefused, AdmissionTimeout, SandboxError, SandboxNotFound
 from .metadata import RunRecord
 
 PROG = "agent-sandbox"
-# A launch that admission refused or timed out (R2). Distinct from 1 so a
+# A launch that admission refused or timed out. Distinct from 1 so a
 # driver can tell "wait and retry" from "broken".
 EXIT_ADMISSION = 3
 
@@ -54,14 +54,14 @@ def _fail_admission(err, as_json):
 
 
 def _parse_tags(items):
-    """`--tag key=value`, repeatable, into a dict. The driver tags each run
-    with its unit and milestone; `milestone` also selects the project lock."""
+    """`--tag key=value`, repeatable, into a dict. A program that starts many
+    runs labels them this way; `milestone` also takes the project lock."""
     tags = {}
     for item in items or []:
         key, eq, value = item.partition("=")
         if not eq or not key.strip():
             raise SandboxError(f"--tag needs key=value, got {item!r}",
-                               "Example: --tag unit=milestone-app-6 --tag milestone=6")
+                               "Example: --tag unit=docs --tag milestone=6")
         tags[key.strip()] = value
     return tags
 
@@ -72,21 +72,6 @@ def _split_command(argv):
         i = argv.index("--")
         return argv[:i], argv[i + 1:]
     return argv, []
-
-
-def _mode_runtime(mode, gvisor):
-    """Modes are capability labels, stable regardless of implementation (R-01)."""
-    if gvisor:
-        return "runsc"
-    return "runc"
-
-
-def _describe_plan(plan, mounted):
-    """Disclose every mount and every warning before the container starts."""
-    for m in mounted:
-        _eprint(f"[{PROG}] mount: {m.host} → {m.container} ({m.to_dict()['mode']}, {m.purpose})")
-    for w in plan.warnings:
-        _eprint(f"{PROG}: warning: {w}")
 
 
 def _planted_file(ws):
@@ -154,15 +139,13 @@ def _pick_resume(existing, args):
 
 
 def cmd_run(args, command):
-    cfg = config.load_config()
-    config.ensure_dirs()
+    target = pathlib.Path(args.repo).expanduser().resolve()
 
-    # Resume by default (R-04): a repository that already has a sandbox gets
-    # that sandbox back, with its worktree, branch, and agent home, so the
-    # conversation and the work continue. --new asks for a fresh one; --direct
-    # never resumes because it is the live checkout, not a sandbox.
+    # A repository that already has a sandbox gets that sandbox back, with its
+    # worktree, branch and agent home, so the conversation and the work
+    # continue. --direct never resumes: it is the live checkout, not a sandbox.
     if not args.direct and not args.new:
-        existing = _resumable(pathlib.Path(args.repo).expanduser().resolve())
+        existing = _resumable(target)
         resume_id = None
         if len(existing) == 1:
             resume_id = existing[0].sandbox_id
@@ -175,215 +158,142 @@ def cmd_run(args, command):
             args.sandbox_id = resume_id
             return cmd_enter(args, command)
 
-    mode = config.resolve("mode", args.mode, cfg)
-    network = config.resolve("network", args.network, cfg)
-    res = resources.ResourceConfig(args.cpus, args.memory, args.pids_limit,
-                                   args.timeout, cfg)
-
-    target = pathlib.Path(args.repo).expanduser().resolve()
     if worktree.on_windows_filesystem(target) and not args.json:
         _eprint(f"{PROG}: warning: {target} is on the Windows filesystem (/mnt).")
         _eprint("  → Expect slower I/O. A WSL-native clone (e.g. under ~/) is much faster.")
+    return _launch(args, command, lambda: worktree.create(target, direct=args.direct))
 
-    # Nothing is created before the backend proves it can run: a Docker
-    # outage must not leave an orphan worktree and branch behind (R-20).
+
+# ---------------------------------------------------------------- enter
+def cmd_enter(args, command):
+    def reopen():
+        ws = worktree.reopen(args.sandbox_id)
+        if ws is None:
+            raise SandboxNotFound(
+                f"no sandbox {args.sandbox_id!r} (or its workspace is gone)", f"{PROG} list")
+        return ws
+    return _launch(args, command, reopen)
+
+
+# ---------------------------------------------------------------- launch
+def _launch(args, command, open_workspace):
+    """Run one container in the workspace `open_workspace` makes or reopens.
+
+    The only way `run` and `enter` start a container. Bad settings and a
+    Docker outage are found before `open_workspace` is called, so they leave
+    no worktree or branch behind.
+    """
+    def say(line):
+        if not args.json:
+            _eprint(line)
+
+    config.ensure_dirs()
+    cfg = config.load_config()
+    mode = config.resolve("mode", args.mode, cfg)
+    network = config.resolve("network", args.network, cfg)
+    img = config.resolve("image", args.image, cfg)
+    res = resources.ResourceConfig(args.cpus, args.memory, args.pids_limit,
+                                   args.timeout, cfg)
     tags = _parse_tags(args.tag)
+    mounts.skill_mounts(cfg)
+    variables = mounts.container_env(cfg)
     backend = LocalDockerBackend(strict_caps=args.strict_caps,
                                  force_admission=args.force, wait=args.wait)
     backend.preflight()
-    mounts.skill_mounts(cfg)            # config errors surface before anything exists
-    if not args.direct:
-        # Decide git-mount eligibility before the worktree and branch exist,
-        # so an unsupported repository shape warns instead of orphaning them.
-        _, git_warning = gitdir.check(worktree.repo_root(target))
-        if git_warning and not args.json:
-            _eprint(f"{PROG}: warning: {git_warning}")
 
-    ws = worktree.create(target, direct=args.direct)
-    rec = RunRecord(ws.sandbox_id)
-    # Persist the record the moment the workspace exists: anything that fails
-    # between here and the container start (image build, home seeding,
-    # credentials, mount planning) must leave a sandbox that `list` and `rm`
-    # can see, never an invisible worktree and branch (R-20).
-    rec.update(repo=ws.repo, workspace=str(ws.path), workspace_kind=ws.kind,
-               branch=ws.branch, tags=tags).save()
-
+    ws = open_workspace()
     try:
-        # Gitignored secrets the repo keeps beside its code (R-23). Done first:
-        # a seed failure must leave a sandbox that `list` and `rm` can see.
-        seed = worktree.seed(ws, config.resolve("worktree_seed", None, cfg),
-                             manifest=rec.dir / worktree.SEED_MANIFEST)
-        seeded, seed_warnings = seed
-        # Files kept because the run changed them: evidence from this
-        # worktree is not a clean copy of the host (plan U10 / R26).
-        rec.update(seeded=seeded, seed_kept=seed.kept).save()
+        # Saved before anything else can fail, so that `list` and `rm` always
+        # see the workspace and its branch.
+        rec = RunRecord.load(ws.sandbox_id) or RunRecord(ws.sandbox_id)
+        rec.update(repo=ws.repo, workspace=str(ws.path), workspace_kind=ws.kind,
+                   branch=ws.branch, tags=tags).save()
 
-        img = config.resolve("image", args.image, cfg)
         image.ensure(img, quiet=bool(args.json), force=args.force_build)
-
+        # Made once per sandbox; plugins and seeded files are refreshed each time.
         home = agent_home.ensure(ws.sandbox_id, cfg, img, quiet=bool(args.json))
         mirrored = plugins.sync(home, cfg)
         creds = credentials.resolve(
-            sandbox_dir=config.RUNS / ws.sandbox_id,
+            sandbox_dir=rec.dir,
             with_github=args.with_github_auth,
             with_full_claude_state=args.with_full_claude_state,
             agent_home=home,
         )
+        # Also repairs the worktree's git pointers.
         plan = mounts.plan_for(ws, cfg, home, resources=res)
         mounted = mounts.complete(ws, plan.mounts, creds)
+        seed = worktree.seed(ws, config.resolve("worktree_seed", None, cfg),
+                             manifest=rec.dir / worktree.SEED_MANIFEST)
 
         rec.update(
-            repo=ws.repo, workspace=str(ws.path), workspace_kind=ws.kind,
-            branch=ws.branch, command=command or None, mode=mode,
-            runtime=_mode_runtime(mode, args.experimental_gvisor),
+            command=command or None, mode=mode,
+            runtime="runsc" if args.experimental_gvisor else "runc",
             network=network, image=img, resources=res.to_dict(),
             credentials=creds.to_dict(), agent_home=str(home.path),
             mounts=[m.to_dict() for m in mounted],
             trusted_mounts=[m.to_dict() for m in plan.trusted],
+            # A kept file is one the run changed: this worktree is then not a
+            # clean copy of the host's files.
+            seeded=seed.copied, seed_kept=seed.kept,
         ).save()
 
-        if not args.json:
-            _eprint(f"[{PROG}] sandbox {ws.sandbox_id}")
-            _eprint(f"[{PROG}] workspace {ws.path} ({ws.kind}"
-                    + (f", branch {ws.branch}" if ws.branch else "") + ")")
-            _eprint(f"[{PROG}] mode={mode} network={network} "
-                    f"cpus={res.cpus} memory={res.memory} pids={res.pids} "
-                    f"timeout={res.timeout_raw}")
-            if args.experimental_gvisor:
-                _eprint(f"[{PROG}] WARNING: --experimental-gvisor is on. "
-                        "gVisor cannot enforce cgroup limits on this machine, so "
-                        "--cpus/--memory/--pids-limit are NOT enforced for this run.")
-            for line in creds.describe():
-                _eprint(f"[{PROG}] credentials: {line}")
-            if seeded:
-                _eprint(f"[{PROG}] seeded: {', '.join(seeded)} "
-                        f"(gitignored copies from {ws.repo})")
-            for w in seed_warnings:
-                _eprint(f"{PROG}: warning: {w}")
-            if mirrored:
-                _eprint(f"[{PROG}] plugins: {len(mirrored)} mirrored from the host, read-only")
-            _describe_plan(plan, mounted)
+        say(f"[{PROG}] sandbox {ws.sandbox_id}")
+        say(f"[{PROG}] workspace {ws.path} ({ws.kind}"
+            + (f", branch {ws.branch}" if ws.branch else "") + ")")
+        say(f"[{PROG}] mode={mode} network={network} cpus={res.cpus} "
+            f"memory={res.memory} pids={res.pids} timeout={res.timeout_raw}")
+        if args.experimental_gvisor:
+            say(f"[{PROG}] WARNING: --experimental-gvisor is on. gVisor cannot enforce "
+                "cgroup limits under rootless Docker, so --cpus/--memory/--pids-limit "
+                "are NOT enforced for this run.")
+        for line in creds.describe():
+            say(f"[{PROG}] credentials: {line}")
+        if variables:
+            say(f"[{PROG}] environment: {', '.join(variables)} (container_env in config.json)")
+        if seed.copied:
+            say(f"[{PROG}] seeded: {', '.join(seed.copied)} "
+                f"(gitignored copies from {ws.repo})")
+        if mirrored:
+            say(f"[{PROG}] plugins: {len(mirrored)} mirrored from the host, read-only")
+        for m in mounted:
+            say(f"[{PROG}] mount: {m.host} → {m.container} ({m.to_dict()['mode']}, {m.purpose})")
+        for w in seed.warnings + plan.warnings:
+            say(f"{PROG}: warning: {w}")
 
-        spec = SandboxSpec(
+        result = backend.run(SandboxSpec(
             sandbox_id=ws.sandbox_id, workspace=ws, command=command,
             resources=res, mode=mode, network=network, image=img,
             credentials=creds, read_only_root=args.read_only_root,
             experimental_gvisor=args.experimental_gvisor, record=rec,
             stream_output=not args.json, mounts=plan.mounts, env=plan.env,
-        )
-        result = backend.run(spec)
+        ))
     finally:
         ws.release()
     planted = _planted_file(ws)
 
-    # --rm disposes of the workspace, but only on a clean exit AND only when
-    # the guard agrees: commits that exist on no other branch, or
-    # uncommitted changes, keep the workspace regardless (R-04, R-20).
+    # Only after a clean exit, and only when `remove` finds no unsaved work
+    # and no other container using the sandbox.
     disposed = False
     if args.keep is False and ws.kind != "direct":
         if result.status == "completed":
             try:
-                worktree.remove(ws.sandbox_id, force=False)
-                disposed = True
+                disposed = worktree.remove(ws.sandbox_id)
             except SandboxError as e:
-                disposed = False
-                if not args.json:
-                    _eprint(f"[{PROG}] --rm ignored: {e.message}")
-                    for line in str(e.remedy or "").splitlines():
-                        _eprint(f"  → {line}")
-        elif not args.json:
-            _eprint(f"[{PROG}] --rm ignored: run {result.status}, "
-                    "workspace kept so the work is not lost")
+                say(f"[{PROG}] --rm ignored: {e.message}")
+                for line in str(e.remedy or "").splitlines():
+                    say(f"  → {line}")
+        else:
+            say(f"[{PROG}] --rm ignored: run {result.status}, "
+                "workspace kept so the work is not lost")
 
     if args.json:
-        out = result.to_dict()
-        out["workspace_disposed"] = disposed
-        print(json.dumps(out, indent=2))
-    else:
-        _eprint(f"[{PROG}] {result.status} (exit {result.exit_code})")
-        if ws.kind != "direct":
-            if disposed:
-                _eprint(f"[{PROG}] workspace removed (--rm)")
-            else:
-                _eprint(f"[{PROG}] workspace preserved: {ws.path}")
-                _eprint(f"[{PROG}] resume with: {PROG} {args.repo}   "
-                        f"(or: {PROG} enter {ws.sandbox_id}; --new for a fresh one)")
-    if planted:
-        return _fail(planted)
-    return result.exit_code
-
-
-# ---------------------------------------------------------------- enter
-def cmd_enter(args, command):
-    ws = worktree.reopen(args.sandbox_id)
-    if ws is None:
-        _eprint(f"{PROG}: error: no sandbox {args.sandbox_id!r} (or its workspace is gone)")
-        _eprint(f"  → {PROG} list")
-        return 1
-
-    cfg = config.load_config()
-    rec = RunRecord.load(args.sandbox_id) or RunRecord(args.sandbox_id)
-    res = resources.ResourceConfig(args.cpus, args.memory, args.pids_limit,
-                                   args.timeout, cfg)
-    mode = config.resolve("mode", args.mode, cfg)
-    network = config.resolve("network", args.network, cfg)
-    img = config.resolve("image", args.image, cfg)
-    tags = _parse_tags(args.tag)
-
-    backend = LocalDockerBackend(strict_caps=args.strict_caps,
-                                 force_admission=args.force, wait=args.wait)
-    backend.preflight()
-    image.ensure(img, quiet=bool(args.json), force=args.force_build)
-
-    # Gitignored secrets are refreshed from the source checkout on every
-    # start, so a key rotated on the host reaches a resumed sandbox (R-23).
-    seed = worktree.seed(ws, config.resolve("worktree_seed", None, cfg),
-                         manifest=rec.dir / worktree.SEED_MANIFEST)
-    seeded, seed_warnings = seed
-    # Files kept because the run changed them: evidence from this
-    # worktree is not a clean copy of the host (plan U10 / R26).
-    rec.update(seeded=seeded, seed_kept=seed.kept).save()
-
-    # Same helper as `run`: an existing home is never re-seeded, only
-    # checked against the current image (R-18). Plugins are re-mirrored.
-    home = agent_home.ensure(args.sandbox_id, cfg, img, quiet=bool(args.json))
-    mirrored = plugins.sync(home, cfg)
-    creds = credentials.resolve(
-        sandbox_dir=config.RUNS / args.sandbox_id,
-        with_github=args.with_github_auth,
-        with_full_claude_state=args.with_full_claude_state,
-        agent_home=home,
-    )
-    plan = mounts.plan_for(ws, cfg, home, resources=res)
-    mounted = mounts.complete(ws, plan.mounts, creds)
-    rec.update(resources=res.to_dict(), credentials=creds.to_dict(),
-               mode=mode, network=network, image=img, tags=tags,
-               agent_home=str(home.path),
-               mounts=[m.to_dict() for m in mounted],
-               trusted_mounts=[m.to_dict() for m in plan.trusted]).save()
-
-    if not args.json:
-        _eprint(f"[{PROG}] re-entering {args.sandbox_id} → {ws.path}")
-        if seeded:
-            _eprint(f"[{PROG}] seeded: {', '.join(seeded)} "
-                    f"(gitignored copies refreshed from {ws.repo})")
-        for w in seed_warnings:
-            _eprint(f"{PROG}: warning: {w}")
-        if mirrored:
-            _eprint(f"[{PROG}] plugins: {len(mirrored)} mirrored from the host, read-only")
-        _describe_plan(plan, mounted)
-
-    spec = SandboxSpec(
-        sandbox_id=args.sandbox_id, workspace=ws, command=command,
-        resources=res, mode=mode, network=network, image=img,
-        credentials=creds, read_only_root=args.read_only_root,
-        experimental_gvisor=args.experimental_gvisor, record=rec,
-        stream_output=not args.json, mounts=plan.mounts, env=plan.env,
-    )
-    result = backend.run(spec)
-    planted = _planted_file(ws)
-    if args.json:
-        print(json.dumps(result.to_dict(), indent=2))
+        print(json.dumps({**result.to_dict(), "workspace_disposed": disposed}, indent=2))
+    say(f"[{PROG}] {result.status} (exit {result.exit_code})")
+    if disposed:
+        say(f"[{PROG}] workspace removed (--rm)")
+    elif ws.kind != "direct":
+        say(f"[{PROG}] workspace preserved: {ws.path}")
+        say(f"[{PROG}] resume with: {PROG} enter {ws.sandbox_id}")
     if planted:
         return _fail(planted)
     return result.exit_code
@@ -416,7 +326,7 @@ def _status_probes():
     """The two live readings `status` derives from: one `docker ps -a` over
     our label answers container_exists for every entry, and os.kill(pid, 0)
     answers pid_alive. Preflight first, so a daemon that is down is an error
-    with a remedy, never "every container is gone" (R7)."""
+    with a remedy, never "every container is gone"."""
     backend = LocalDockerBackend()
     backend.preflight()
     names = {row["name"] for row in backend.list_containers()}
@@ -542,7 +452,7 @@ def cmd_clean(args):
 # ---------------------------------------------------------------- doctor
 def cmd_doctor(args):
     checks = doctor.run_checks(quick=args.quick, with_quota=args.with_quota)
-    # Every line doctor prints may end up in a committed evidence file (R-22).
+    # Every line doctor prints may end up in a committed evidence file.
     for c in checks:
         c.detail = doctor.redact(c.detail)
         c.remedy = doctor.redact(c.remedy)
@@ -563,7 +473,7 @@ def cmd_doctor(args):
 # ---------------------------------------------------------------- build
 def cmd_build(args):
     try:
-        # KTD7: no image build beside a running sandbox, from either build path.
+        # No image build beside a running sandbox, from either build path.
         image.refuse_build_while_running(force=args.force_build)
         image.build(no_cache=args.no_cache)
     except SandboxError as e:
@@ -667,7 +577,7 @@ def _since_monotonic(spec, mono_now):
     except ValueError:
         raise SandboxError(f"--since {spec!r} is neither a duration nor an ISO time",
                            "Give a duration like 90m or 2h, or an ISO time like "
-                           "2026-09-13T16:00:00+00:00.")
+                           "2026-01-02T16:00:00+00:00.")
     if then.tzinfo is None:
         then = then.astimezone()
     elapsed = (datetime.datetime.now(datetime.timezone.utc) - then).total_seconds()
@@ -785,7 +695,7 @@ def build_parser():
                           help="fail at once instead of waiting for headroom")
         sp.add_argument("--force", action="store_true",
                         help="bypass admission control for this run")
-        # Worktrees persist by default (R-04). --rm opts into disposing of the
+        # Worktrees persist by default. --rm opts into disposing of the
         # workspace on a clean exit; it never discards work after a failure.
         keep = sp.add_mutually_exclusive_group()
         keep.add_argument("--keep", dest="keep", action="store_true",
@@ -883,7 +793,7 @@ def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     argv, command = _split_command(argv)
 
-    # `agent-sandbox <path>` is shorthand for `agent-sandbox run <path>` (R-08).
+    # `agent-sandbox <path>` is shorthand for `agent-sandbox run <path>`.
     if argv and argv[0] not in KNOWN and not argv[0].startswith("-"):
         argv = ["run"] + argv
     elif not argv:

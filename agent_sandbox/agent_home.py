@@ -1,8 +1,8 @@
-"""Persistent per-sandbox agent home (spec R-18).
+"""Persistent per-sandbox agent home.
 
-A sandbox id outlives its containers; with 1.0 the agent's own state
-(`/root/.claude`, `/root/.pi/agent`) died with each container, so nothing
-resumed. Every sandbox now owns `runs/<id>/agent-home/{claude,pi-agent}`,
+A sandbox id outlives its containers; without this the agent's own state
+(`/root/.claude`, `/root/.pi/agent`) would die with each container and nothing
+could resume. Every sandbox owns `runs/<id>/agent-home/{claude,pi-agent}`,
 bind-mounted read-write at those two paths and seeded exactly once:
 
   claude/    settings.json from the shipped template (bypass mode inside the

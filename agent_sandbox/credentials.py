@@ -1,4 +1,4 @@
-"""Credential resolution for sandboxed agents (spec R-07).
+"""Credential resolution for sandboxed agents.
 
 The ladder, in order, stopping at the first layer that can work:
 
@@ -88,7 +88,7 @@ def sanitized_claude_state():
     Copies only the fields Claude Code needs to consider itself configured,
     deliberately excluding projects, history, MCP servers, and identifiers.
     Shared by the read-only generated file below and by the per-sandbox
-    writable .claude.json in agent_home.py (R-18).
+    writable .claude.json in agent_home.py.
     """
     keep = ("hasCompletedOnboarding", "theme", "autoUpdates",
             "hasTrustDialogAccepted", "installMethod")
@@ -124,7 +124,7 @@ def resolve(sandbox_dir=None, with_github=False, with_full_claude_state=False,
     """Build the credential plan for one run.
 
     sandbox_dir: per-run scratch dir for generated config (layer 2).
-    agent_home:  when the sandbox has a persistent agent home (R-18), the
+    agent_home:  when the sandbox has a persistent agent home, the
                  layer-2 config lives inside it as a writable per-sandbox
                  .claude.json instead of a read-only generated mount, so
                  Claude Code can persist trust and bypass acknowledgements.
@@ -203,7 +203,7 @@ def resolve(sandbox_dir=None, with_github=False, with_full_claude_state=False,
         c.claude_available = False
 
     # --- GitHub ------------------------------------------------------
-    # Off by default. No SSH keys, ever (R-02).
+    # Off by default. No SSH keys, ever.
     if with_github:
         p = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True)
         token = p.stdout.strip()

@@ -1,5 +1,5 @@
 # Installed by `agent-sandbox memlog install`. A minute cadence: admission
-# treats a sample older than three minutes as stale (KTD5), so one missed
+# treats a sample older than three minutes as stale, so one missed
 # tick still leaves a fresh reading.
 [Unit]
 Description=agent-sandbox memory sample every minute

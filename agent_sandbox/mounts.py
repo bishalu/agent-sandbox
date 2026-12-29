@@ -1,4 +1,4 @@
-"""Typed bind mounts and per-run environment (spec R-16, R-17).
+"""Typed bind mounts and per-run environment.
 
 Everything a container sees beyond the workspace and the package caches is
 declared here as a `Mount`: a host path, a container path, a read-only flag,
@@ -18,9 +18,10 @@ record all use.
 
 import os
 import pathlib
+import re
 
 from . import config, hostgit
-from .errors import MountError
+from .errors import MountError, SandboxError
 
 # Where the container's HOME lives; mirrors credentials.CONTAINER_HOME.
 CONTAINER_HOME = "/root"
@@ -50,7 +51,7 @@ class Mount:
         }
 
     def validate(self):
-        """A missing host source is a hard error, never a silent empty dir (R-16)."""
+        """A missing host source is a hard error, never a silent empty dir."""
         if not self.host.exists():
             raise MountError(
                 f"mount source does not exist: {self.host} ({self.purpose})",
@@ -71,7 +72,7 @@ class Volume(Mount):
 def complete(workspace, declared, credentials=None):
     """Every host path one container sees. A path missing here is not mounted."""
     out = [Volume(workspace.path, "/workspace", purpose="workspace")]
-    # Shared between sandboxes, never the host's real caches (R-05).
+    # Shared between sandboxes, never the host's real caches.
     for name, target in (("npm", ".npm"), ("pnpm", ".local/share/pnpm/store"),
                          ("pip", ".cache/pip"), ("uv", ".cache/uv")):
         out.append(Volume(config.CACHE / name, f"{CONTAINER_HOME}/{target}",
@@ -100,13 +101,13 @@ class Plan:
 
 
 def plan_for(workspace, cfg, home=None, resources=None):
-    """Compose every declared mount and env var for one container (R-16).
+    """Compose every declared mount and env var for one container.
 
     One planner for both entry points, so `enter` reproduces exactly what
     `run` mounted, re-deriving the git set from the host each time. Order is
     disclosure order only; Docker sorts by destination when mounting.
 
-    `resources` is the run's ResourceConfig; its thread caps (KTD6) land in
+    `resources` is the run's ResourceConfig; its thread caps land in
     the env here so every backend gets them. Callers that resolved limits
     from flags pass theirs; otherwise the config's limits decide.
     """
@@ -120,18 +121,8 @@ def plan_for(workspace, cfg, home=None, resources=None):
         drift = home.drift()
         if drift:
             plan.warnings.append(drift)
-        skills = skill_mounts(cfg)
-        plan.mounts += skills
-        # A mounted skill that carries a factory engine has to be findable from
-        # inside. The host justfile defaults SSSF_HOME to the skill under $HOME,
-        # which is the wrong path in here — HOME is /root and the skill is a
-        # read-only mount. Point at the mount so one justfile works both places.
-        for m in skills:
-            if pathlib.Path(m.container).name == "sssf":
-                engine = f"{m.container}/templates/adws"
-                if (pathlib.Path(m.host) / "templates" / "adws").is_dir():
-                    plan.env["SSSF_HOME"] = engine
-        # The host's Claude Code plugins, read-only at their host paths (R-24).
+        plan.mounts += skill_mounts(cfg)
+        # The host's Claude Code plugins, read-only at their host paths.
         from . import plugins
         plan.mounts += plugins.mounts(cfg)
     if workspace.kind == "worktree":
@@ -155,6 +146,7 @@ def plan_for(workspace, cfg, home=None, resources=None):
                 "repository; git will not work inside this sandbox.")
     plan.env.update(git_identity_env(workspace))
     plan.env.update(resources.thread_env())
+    plan.env.update(container_env(cfg))         # last, so the user's setting wins
     for m in plan.mounts:
         m.validate()
     return plan
@@ -162,7 +154,7 @@ def plan_for(workspace, cfg, home=None, resources=None):
 
 # ---------------------------------------------------------------- skills
 def skill_mounts(cfg):
-    """Host skill directories, read-only under /root/.claude/skills/ (R-19).
+    """Host skill directories, read-only under /root/.claude/skills/.
 
     Each entry of `skill_mounts` in config.json is expanded and symlink-
     resolved on the host (a ~/.claude/skills entry is usually a symlink into
@@ -174,7 +166,7 @@ def skill_mounts(cfg):
     if not isinstance(raw, list):
         raise MountError(
             f"skill_mounts in config.json must be a list of paths, got {type(raw).__name__}",
-            'Example: "skill_mounts": ["~/.claude/skills/sssf"]',
+            'Example: "skill_mounts": ["~/.claude/skills/my-skill"]',
         )
     out, seen = [], {}
     for entry in raw:
@@ -208,6 +200,24 @@ def skill_mounts(cfg):
     return out
 
 
+# ---------------------------------------------------------------- configured variables
+def container_env(cfg):
+    """The `container_env` setting: variables given to every container.
+
+    Not for secrets: the values are on the docker command line, which any user
+    of the machine can list. A secret belongs in a file named by `worktree_seed`.
+    """
+    env = config.resolve("container_env", None, cfg)
+    if not isinstance(env, dict) or not all(
+            re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) and isinstance(value, str)
+            for name, value in env.items()):
+        raise SandboxError(
+            "container_env in config.json must map variable names to strings",
+            'Example: "container_env": {"TOOLS_HOME": "/opt/tools"}',
+        )
+    return env
+
+
 # ---------------------------------------------------------------- git identity
 def _git_config(repo, key):
     p = hostgit.run(repo, "config", "--get", key)
@@ -215,7 +225,7 @@ def _git_config(repo, key):
 
 
 def git_identity_env(workspace):
-    """GIT_AUTHOR_* / GIT_COMMITTER_* for the container (R-17).
+    """GIT_AUTHOR_* / GIT_COMMITTER_* for the container.
 
     Resolved per run from the source repository, local config first, then the
     global one — the same answer `git commit` would find on the host. Needed

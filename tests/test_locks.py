@@ -127,4 +127,4 @@ def test_remove_refuses_an_empty_or_pathlike_id(tmp_path, monkeypatch):
     for bad in ("", " ", "../x", "a/b", "/", ".."):
         with pytest.raises(WorktreeError):
             worktree.remove(bad, force=True)
-    assert worktree.require_sandbox_id("vibeset-dj-1a2b3c4d") == "vibeset-dj-1a2b3c4d"
+    assert worktree.require_sandbox_id("demo-1a2b3c4d") == "demo-1a2b3c4d"

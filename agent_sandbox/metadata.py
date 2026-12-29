@@ -1,8 +1,8 @@
-"""Persistent run metadata, stored outside containers (spec R-09).
+"""Persistent run metadata, stored outside containers.
 
 One directory per sandbox id under runs/. Writes are atomic (temp + rename)
 so concurrent sandboxes cannot corrupt each other's records, and no global
-lock is needed (R-13).
+lock is needed.
 """
 
 import datetime
@@ -42,11 +42,11 @@ class RunRecord:
             "image": None,
             "resources": None,
             "credentials": None,
-            "agent_home": None,        # runs/<id>/agent-home (R-18)
-            "mounts": [],              # every bind mount (R-16)
-            "trusted_mounts": [],      # the git common-dir set, rw into host state (R-20)
+            "agent_home": None,        # runs/<id>/agent-home
+            "mounts": [],              # every bind mount
+            "trusted_mounts": [],      # the git common-dir set, rw into host state
             "tags": {},                # --tag key=value, e.g. unit and milestone
-            "admission": None,         # the effective numbers and sources (R4)
+            "admission": None,         # the effective numbers and sources
             "containers": [],
             "started_at": None,
             "finished_at": None,
@@ -150,7 +150,7 @@ class RunRecord:
 
     def wait(self):
         """Admission is holding this launch: visible as waiting, not as
-        running or vanished (KTD1)."""
+        running or vanished."""
         self.data["status"] = "waiting"
         if self.data.get("containers"):
             c = self.data["containers"][-1]
@@ -167,7 +167,7 @@ class RunRecord:
 
     def fail(self, entry_status="failed", top_status="failed"):
         """Admission refused or timed out before any container existed:
-        the newest entry and the run itself both end here (KTD1)."""
+        the newest entry and the run itself both end here."""
         if entry_status and self.data.get("containers"):
             self.data["containers"][-1]["status"] = entry_status
         if top_status:
@@ -180,7 +180,7 @@ class RunRecord:
         self.data["status"] = status
         return self
 
-    # -- guarded write-back (R7, KTD4) -----------------------------------
+    # -- guarded write-back -----------------------------------
     def mark_entries(self, fields_by_index, status=None):
         """Set fields on container entries, and optionally the top-level
         status, through the re-read guard.
@@ -215,7 +215,7 @@ class RunRecord:
         return self.mark_entries({index: fields})
 
     def public(self):
-        """The structured result emitted by --json (R-09)."""
+        """The structured result emitted by --json."""
         d = self.data
         return {
             "sandbox_id": d["sandbox_id"],

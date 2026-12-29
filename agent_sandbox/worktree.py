@@ -1,8 +1,8 @@
 """Workspace lifecycle: git worktrees, copied workspaces, and the --direct lock.
 
 Worktrees live centrally under ~/agent-sandbox/worktrees/ rather than inside
-the repo. Reason (spec R-04): a path inside the repo shows up in the repo's
-own status/ignore/tooling surface and gets swept by cleaning scripts, and
+the repo: a path inside the repo shows up in the repo's own
+status/ignore/tooling surface and gets swept by cleaning scripts, and
 nested worktrees confuse tools that walk upward looking for a repo root.
 Central storage keeps the source repo untouched.
 """
@@ -31,7 +31,7 @@ def slugify(name):
 
 
 def new_sandbox_id(repo_path):
-    """<repo-slug>-<8 hex>. Short and unique, no timestamp noise (R-04)."""
+    """<repo-slug>-<8 hex>. Short and unique, no timestamp noise."""
     return f"{slugify(pathlib.Path(repo_path).name)}-{secrets.token_hex(4)}"
 
 
@@ -49,7 +49,7 @@ def has_commits(root):
 
 
 def on_windows_filesystem(path):
-    """WSL2: /mnt/... is the Windows filesystem and is markedly slower (R-13)."""
+    """WSL2: /mnt/... is the Windows filesystem and is markedly slower."""
     return str(pathlib.Path(path).resolve()).startswith("/mnt/")
 
 
@@ -70,7 +70,7 @@ class Workspace:
 
 
 class DirectLock(PidLock):
-    """Advisory per-repo lock, only for --direct (R-04).
+    """Advisory per-repo lock, only for --direct.
 
     Worktree mode needs no lock: separate worktrees cannot race. --direct
     mutates the live checkout, so two concurrent runs genuinely conflict.
@@ -139,7 +139,7 @@ def create(target, sandbox_id=None, direct=False):
             )
         return Workspace(sid, dest, "worktree", repo=root, branch=branch)
 
-    # Not a git repo: copy into an isolated workspace (R-04).
+    # Not a git repo: copy into an isolated workspace.
     sid = sandbox_id or new_sandbox_id(target)
     dest = config.WORKTREES / sid
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -220,7 +220,7 @@ def _load_manifest(path):
 
 
 def seed(ws, paths, manifest=None):
-    """Copy gitignored paths from the source checkout into a worktree (R-23).
+    """Copy gitignored paths from the source checkout into a worktree.
 
     Runs on creation and again on every `enter`, so the host checkout stays the
     source of truth for secrets: a key rotated on the host reaches the sandbox.
@@ -311,7 +311,8 @@ def seed(ws, paths, manifest=None):
 
 
 def reopen(sandbox_id):
-    """Workspace for an existing sandbox id (used by `enter`)."""
+    """Workspace for an existing sandbox id, or None. Like `create`, it holds
+    the lock of a --direct checkout until `release`."""
     from .metadata import RunRecord
     rec = RunRecord.load(sandbox_id)
     if rec is None:
@@ -319,7 +320,10 @@ def reopen(sandbox_id):
     path = rec.data.get("workspace")
     if not path or not pathlib.Path(path).exists():
         return None
-    return recorded(sandbox_id, rec)
+    ws = recorded(sandbox_id, rec)
+    if ws.kind == "direct":
+        ws.lock = DirectLock(ws.repo).acquire()
+    return ws
 
 
 def recorded(sandbox_id, rec):
@@ -331,7 +335,7 @@ def recorded(sandbox_id, rec):
 
 
 def unsaved_work(ws):
-    """Why removing this workspace would lose work (R-04); empty when it would not."""
+    """Why removing this workspace would lose work; empty when it would not."""
     present = ws.path.exists()
     if not present and (ws.kind == "copy" or not ws.repo or not pathlib.Path(ws.repo).exists()):
         return []                  # neither a folder nor a branch is left to remove
@@ -367,7 +371,7 @@ def _repair_pointers(ws):
 
 
 def has_uncommitted_work(ws):
-    """True if the worktree holds changes that would be lost by removal (R-04)."""
+    """True if the worktree holds changes that would be lost by removal."""
     # Untracked files are asked for by name: a repository can hide them.
     p = hostgit.run_in_worktree(ws.path, ws.repo, "status", "--porcelain",
                                 "--ignore-submodules=all", "--untracked-files=normal")
@@ -393,7 +397,7 @@ def _is_empty(path):
 
 
 def unpushed_commits(ws):
-    """Ids of the commits no other branch or remote holds (R-04), on the
+    """Ids of the commits no other branch or remote holds, on the
     worktree's checkout and on the sandbox branch, since an agent can leave
     that branch and removal deletes both. None when git cannot say.
 
@@ -425,12 +429,12 @@ SANDBOX_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 def require_sandbox_id(sandbox_id):
     """One id names one sandbox. An empty id once resolved `RUNS / ""` and
-    `WORKTREES / ""` to the roots themselves and rm --force emptied both
-    (2026-09-14), so an id must be a single non-empty path segment."""
+    `WORKTREES / ""` to the roots themselves and rm --force emptied both,
+    so an id must be a single non-empty path segment."""
     if not isinstance(sandbox_id, str) or not SANDBOX_ID_RE.match(sandbox_id) or ".." in sandbox_id:
         raise WorktreeError(
             f"not a sandbox id: {sandbox_id!r}",
-            "Pass one id as `agent-sandbox list` prints it, for example vibeset-dj-1a2b3c4d.",
+            "Pass one id as `agent-sandbox list` prints it, for example myrepo-1a2b3c4d.",
         )
     return sandbox_id
 
@@ -488,8 +492,8 @@ def remove(sandbox_id, force=False, keep_in_use=False):
             )
 
     # Never delete anything inside the host repository's git directory, which
-    # a 1.1 sandbox mounts read-write (R-20). Only the worktree, its branch,
-    # and our own run directory are ours to remove.
+    # the sandbox mounts read-write. Only the worktree, its branch and our own
+    # run directory are ours to remove.
     gitdir.guard_removal(path, repo)
     gitdir.guard_removal(config.RUNS / sandbox_id, repo)
     if repo and pathlib.Path(repo).exists() and kind == "worktree":

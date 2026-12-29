@@ -1,4 +1,4 @@
-"""Two lock shapes the launcher relies on (R3, KTD2).
+"""Two lock shapes the launcher relies on.
 
 `PidLock` is a lock file holding `<pid> <note>`; a holder whose process is
 dead is reclaimed, so a launcher killed mid-run never wedges the next one.

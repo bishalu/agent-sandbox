@@ -1,4 +1,4 @@
-"""Derived sandbox state (R6, R7, KTD4).
+"""Derived sandbox state.
 
 `run.json` records what the launching process managed to write before it
 died; this module never trusts that. Each container entry is judged from the
@@ -11,8 +11,8 @@ process that launched it is alive:
     orphaned  the container is up but the process that launched it is gone
     finished  the launcher recorded an exit (completed, failed, timed_out)
 
-The sandbox's state is its newest entry's. Milestone meaning (units, reports,
-401s) is the driver's business, not this module's (SPEC non-goal).
+The sandbox's state is its newest entry's. What a run was for
+(its tags) is the business of whoever started it, not of this module.
 
 Every probe is injected: the pure functions take booleans or callables, so
 tests run without Docker, and `reconcile` writes only through the re-read
@@ -29,7 +29,7 @@ from .metadata import RunRecord
 STATES = ("waiting", "running", "crashed", "orphaned", "finished")
 FINISHED = ("completed", "failed", "timed_out")
 
-# The admission wait window (R2); the same config keys the launcher reads.
+# The admission wait window; the same config keys the launcher reads.
 DEFAULT_WAIT_TIMEOUT_S = float(config.DEFAULTS["admission_wait_timeout_s"])
 DEFAULT_WAIT_INTERVAL_S = float(config.DEFAULTS["admission_wait_interval_s"])
 
@@ -49,7 +49,7 @@ def _parse(ts):
 
 
 def pid_alive(pid):
-    """None when no pid was recorded (a pre-U1 entry); otherwise whether the
+    """None when no pid was recorded (an older entry); otherwise whether the
     launching process still exists. A live pid owned by another user
     answers EPERM, which still means alive."""
     if pid is None:
@@ -273,13 +273,13 @@ class Reconciled:
 def reconcile(record_path, container_exists, pid_alive, now=None,
               wait_timeout_s=DEFAULT_WAIT_TIMEOUT_S,
               wait_interval_s=DEFAULT_WAIT_INTERVAL_S):
-    """Correct every stale entry and the top-level status in one write (R7).
+    """Correct every stale entry and the top-level status in one write.
 
     Reads the record, derives, then writes through `RunRecord.mark_entries`,
     which re-reads immediately before writing and abandons the write when any
     entry it would change, or the top-level status, differs from what was
     read: the live sandbox process writes the same file with a plain atomic
-    rename and no version check (KTD4). Returns what it did; when abandoned,
+    rename and no version check. Returns what it did; when abandoned,
     the state reported is derived from the fresh record.
     """
     record_path = str(record_path)

@@ -22,12 +22,12 @@ class DockerUnavailable(SandboxError):
 
 
 class RootfulDockerRefused(SandboxError):
-    """We found a rootful daemon. Refusing per spec R-02."""
+    """The daemon is rootful: an escape from its container would be host root."""
 
 
 class ImageError(SandboxError):
     """The base image cannot be built or found: a missing Dockerfile, a failed
-    `docker build`, or a build refused while a managed container runs (R10);
+    `docker build`, or a build refused while a managed container runs;
     the remedy for that last one is to build when idle or pass --force-build."""
 
 

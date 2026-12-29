@@ -1,7 +1,7 @@
 """admission: the pure decision, the committed-memory rule, the locked
 acquire loop, and the config, CLI and record surfaces around it.
 
-Every reading is injected (KTD9): no Docker, no /proc, no real clock.
+Every reading is injected: no Docker, no /proc, no real clock.
 """
 
 import json
@@ -23,7 +23,7 @@ BOOT = "5e8933b9-ec47-4a27-872d-e9a1c365ce3a"
 
 
 def sample(containers=None, avail=40 * G):
-    return memlog.Sample(boot_id=BOOT, monotonic=1000.0, time="2026-09-13T16:00:00+00:00",
+    return memlog.Sample(boot_id=BOOT, monotonic=1000.0, time="2026-01-02T16:00:00+00:00",
                         mem_available=avail, swap_free=16 * G, containers=containers or {})
 
 
@@ -49,7 +49,7 @@ def row(name, limit):
 
 def roomy_disks(cfg=None):
     """Disk readings above the floor, so these tests exercise memory alone;
-    the disk guard has its own tests in test_disk_guard.py (KTD11)."""
+    the disk guard has its own tests in test_disk_guard.py."""
     return {cfg.disk_path if cfg is not None else "/mnt/c": 100 * G, "/": 40 * G}
 
 

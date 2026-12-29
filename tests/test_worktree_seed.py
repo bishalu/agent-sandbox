@@ -1,4 +1,4 @@
-"""worktree.seed: per-start refresh that never overwrites a run's changes (R-23, plan U10 / R26).
+"""worktree.seed: per-start refresh that never overwrites a run's changes.
 
 The host checkout is the source of truth for gitignored secrets, so each start
 refreshes them. A seeded file the run itself changed is kept instead, and the

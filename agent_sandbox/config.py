@@ -28,7 +28,7 @@ IMAGE_DIR = PACKAGE / "image"
 DOCKERFILE = IMAGE_DIR / "Dockerfile"
 IMAGE_NAME = "agent-sandbox:base"
 
-# Labels let `clean --docker` find exactly our containers and nothing else (R-14).
+# Labels let `clean --docker` find exactly our containers and nothing else.
 LABEL_MANAGED = "agent-sandbox.managed"
 LABEL_ID = "agent-sandbox.id"
 
@@ -46,43 +46,46 @@ DEFAULTS = {
     "network": "full",
     "image": IMAGE_NAME,
     "disk_warn_gb": 40,
-    # Persistent agent home (R-18): the template every new sandbox's
+    # Persistent agent home: the template every new sandbox's
     # /root/.claude is seeded from. Relative to nothing; give an absolute path.
     "agent_home_template": str(PACKAGE / "templates" / "agent-home"),
     # Host skill directories mounted read-only into every sandbox's
-    # /root/.claude/skills/<basename> (R-19). List-valued: edit config.json
+    # /root/.claude/skills/<basename>. List-valued: edit config.json
     # by hand; `config set` handles scalars only.
     "skill_mounts": [],
-    # Gitignored paths copied from the source checkout into every new worktree
-    # (R-23). A worktree starts with tracked files only, so a repo's `.env`
-    # never arrives on its own. Repo-relative files or directories; only
+    # Variables set in every container, as {"NAME": "value"}. Not for secrets:
+    # the values are on the docker command line and in `config show`.
+    "container_env": {},
+    # Gitignored paths copied from the source checkout into every new worktree.
+    # A worktree starts with tracked files only, so a repo's `.env` never
+    # arrives on its own. Repo-relative files or directories; only
     # entries git ignores are copied. List-valued: edit config.json by hand.
     "worktree_seed": [],
-    # Mirror the host's Claude Code plugins into every sandbox (R-24): the
+    # Mirror the host's Claude Code plugins into every sandbox: the
     # registries are copied into the agent home and the cache and marketplace
     # directories mount read-only at their host paths.
     "mirror_plugins": True,
-    # The memory log's staleness rule (KTD5): a launch refuses when the newest
+    # The memory log's staleness rule: a launch refuses when the newest
     # sample is older than this many seconds by the monotonic clock. Three
     # missed one-minute ticks; the timer's own cadence is not configurable.
     "admission_memlog_max_age_s": 180,
-    # Admission control (R1, KTD1): off by default so SPEC R-13 (no global
-    # locking) stays true unless a host opts in. The budget counts every
-    # running container's limit; the floor is MemAvailable the host keeps.
+    # Admission control: off by default, so that starts take no global
+    # lock unless a host opts in. The budget counts every running container's
+    # limit; the floor is the MemAvailable the host keeps.
     "admission_enabled": False,
     "admission_memory_budget": "32g",
     "admission_mem_floor_gb": 8,
     "admission_wait_timeout_s": 1800,
     "admission_wait_interval_s": 30,
-    # Disk guard (KTD11): a launch refuses, at once, when the host drive
+    # Disk guard: a launch refuses, at once, when the host drive
     # backing the guest or the guest root has less than this many GiB free.
-    # The 16:34 reboot was the Windows drive holding ext4.vhdx at 1.1 GB,
-    # not memory. `admission_disk_path` None means auto: /mnt/c when
+    # Under WSL a full Windows drive kills the whole VM, because the guest's
+    # disk is a file on it. `admission_disk_path` None means auto: /mnt/c when
     # /proc/version names Microsoft (WSL), else /.
     "admission_disk_floor_gb": 20,
     "admission_disk_path": None,
     # Swap allowance per container; None means "equal to memory", so a
-    # container cannot spill into the VM's swap (KTD8).
+    # container cannot spill into the VM's swap.
     "memory_swap": None,
 }
 
@@ -164,7 +167,7 @@ def read_proc_version():
 
 
 def host_disk_path(cfg=None, read_version=None):
-    """The host drive backing the guest, for the disk guard (KTD11).
+    """The host drive backing the guest, for the disk guard.
 
     `admission_disk_path` when set (flag > env > config); otherwise auto:
     /mnt/c when /proc/version names Microsoft, because under WSL the guest
@@ -199,7 +202,7 @@ def user_manager_cgroup(*parts, uid=None):
 def slice_cgroup_parts(slice_name):
     """The nested directory names systemd gives a slice: "agent-sandbox.slice"
     lives at agent.slice/agent-sandbox.slice, because a dash in a slice name
-    means "child of". Measured on this host: a container started with
+    means "child of". A container started with
     --cgroup-parent=agent-sandbox.slice lands under
     user@<uid>.service/agent.slice/agent-sandbox.slice/docker-<id>.scope."""
     stem = slice_name[:-len(".slice")] if slice_name.endswith(".slice") else slice_name
@@ -253,7 +256,7 @@ def docker_env():
     """A clean environment for docker subprocesses.
 
     WSL2 inherits a $PATH containing Windows interop entries with spaces,
-    which has already broken systemd unit parsing on this machine. Docker
+    which systemd units cannot parse. Docker
     invocations get a deliberately minimal, predictable environment.
     """
     return {

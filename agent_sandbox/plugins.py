@@ -1,6 +1,6 @@
-"""Mirror the host's Claude Code plugins into a sandbox (spec R-24).
+"""Mirror the host's Claude Code plugins into a sandbox.
 
-Skills ride along as read-only mounts (R-19), but a plugin is not a skill
+Skills ride along as read-only mounts, but a plugin is not a skill
 directory: Claude Code finds plugins through two registries under
 `~/.claude/plugins/` (`installed_plugins.json`, `known_marketplaces.json`)
 whose entries are absolute host paths into the plugin cache and into each

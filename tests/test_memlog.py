@@ -1,7 +1,7 @@
 """memlog: the sample line, its staleness rule, the minimum, and rotation.
 
 Every reader is injected, so nothing here needs Docker, a cgroup tree, or
-the host clock (KTD9).
+the host clock.
 """
 
 import datetime
@@ -16,7 +16,7 @@ BOOT = "5e8933b9-ec47-4a27-872d-e9a1c365ce3a"
 OTHER_BOOT = "00000000-0000-0000-0000-000000000000"
 
 
-def line(boot=BOOT, mono=1000.0, when="2026-09-13T16:00:00+00:00",
+def line(boot=BOOT, mono=1000.0, when="2026-01-02T16:00:00+00:00",
          avail=40 * 1024 ** 3, swap=16 * 1024 ** 3, containers=None):
     return memlog.format_line(memlog.Sample(
         boot_id=boot, monotonic=mono, time=when, mem_available=avail,
@@ -38,7 +38,7 @@ def test_fresh_line_from_current_boot(tmp_path):
     assert f.sample.mem_available == 40 * 1024 ** 3
     assert f.sample.swap_free == 16 * 1024 ** 3
     assert f.sample.containers == {"a": 123, "b": 456}
-    assert f.sample.time == "2026-09-13T16:00:00+00:00"
+    assert f.sample.time == "2026-01-02T16:00:00+00:00"
 
 
 def test_other_boot_id_is_stale(tmp_path):
@@ -181,7 +181,7 @@ def test_sample_reads_both_containers_from_the_cgroup_tree(tmp_path):
         read_meminfo=lambda: meminfo_text(),
         docker_ps=lambda: [("a" * 64, "alpha"), ("b" * 64, "beta")],
         cgroup_roots=[root], docker_stats=stats,
-        now=lambda: "2026-09-13T16:00:00+00:00")
+        now=lambda: "2026-01-02T16:00:00+00:00")
     f = memlog.parse_last_sample(log, BOOT, 1240.0, max_age_s=180)
     assert f.fresh
     assert f.sample.containers == {"alpha": 100, "beta": 200}
@@ -381,7 +381,7 @@ def test_since_garbage_is_a_sandbox_error_with_a_remedy(bad):
 
 # ---------------------------------------------------------------- cmd_memlog
 G = 1024 ** 3
-T1, T2 = "2026-09-13T15:50:00+00:00", "2026-09-13T16:00:00+00:00"
+T1, T2 = "2026-01-02T15:50:00+00:00", "2026-01-02T16:00:00+00:00"
 
 
 @pytest.fixture

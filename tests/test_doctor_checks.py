@@ -1,4 +1,4 @@
-"""doctor (U7, KTD9): the five admission-era checks are pure functions over
+"""doctor: the five admission-era checks are pure functions over
 injected readings, so they run without Docker, systemd or a cgroup tree.
 
     admission config      the admission_* keys parse and cohere; the recorded
@@ -32,8 +32,8 @@ SLICE = "agent-sandbox.slice"
 
 @pytest.fixture
 def home(home):
-    """The shared home, its runs/ dir filled with copies of the two real
-    2026-09-13 records."""
+    """The shared home, its runs/ dir filled with copies of the two
+    records in tests/fixtures/runs."""
     runs = home / "runs"
     shutil.copytree(FIXTURES, runs)
     return runs
@@ -53,7 +53,7 @@ def settings(**more):
 def slice_state(memory_max=16 * G):
     return {"slice": SLICE, "memory_max": memory_max, "ok": True, "output": "",
             "command": f"systemctl --user set-property {SLICE} MemoryMax={memory_max}",
-            "set_at": "2026-09-13T22:18:26+00:00"}
+            "set_at": "2026-01-02T22:18:26+00:00"}
 
 
 def _dead_pid():
@@ -127,17 +127,16 @@ def probes(names=(), dead_pids=()):
 def test_stale_running_fixture_fails_naming_ids_and_the_reconcile_remedy(home):
     c = doctor.stale_running_check(RunRecord.all(), **probes())
     assert c.status == doctor.FAIL
-    assert "vibeset-dj-ecfa0e5c" in c.detail and "vibeset-dj-0439a7a7" in c.detail
-    # the record's stale entry count, so the reader knows the size of the fix
-    assert "6" in c.detail and "1" in c.detail
+    # each record's stale entry count, so the reader knows the size of the fix
+    assert "demo-0000bbbb: 1 entry says" in c.detail and "demo-0000aaaa: 3 entries say" in c.detail
     assert "agent-sandbox status --reconcile" in c.remedy
 
 
 def test_stale_running_passes_when_every_running_container_exists(home):
-    rec = RunRecord.load("vibeset-dj-ecfa0e5c")
+    rec = RunRecord.load("demo-0000bbbb")
     live = rec.data["containers"][-1]["container"]
     # the other record's stale history is corrected by hand first
-    other = RunRecord.load("vibeset-dj-0439a7a7")
+    other = RunRecord.load("demo-0000aaaa")
     for e in other.data["containers"]:
         if e["status"] == "running":
             e["status"] = "crashed"
@@ -322,7 +321,7 @@ def test_slice_cgroup_path_in_the_slice_passes(clean_env):
     assert c.status == doctor.PASS and SLICE in c.detail
 
 
-def test_slice_cgroup_path_outside_the_slice_fails_with_the_ktd8_fallback(clean_env):
+def test_slice_cgroup_path_outside_the_slice_fails_with_the_fallback(clean_env):
     c = doctor.slice_cgroup_check(out(OUTSIDE), settings())
     assert c.status == doctor.FAIL
     assert OUTSIDE in c.detail
@@ -352,7 +351,7 @@ def test_slice_cgroup_dir_is_under_the_user_manager():
 
 # ---------------------------------------------------------------- the probe's backend
 def test_probe_backend_forces_admission():
-    # KTD9: a stale memory log or a full disk must report as its own row,
+    # A stale memory log or a full disk must report as its own row,
     # never as a failed probe.
     b = doctor.probe_backend()
     assert b.force_admission is True
