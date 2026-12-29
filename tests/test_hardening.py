@@ -24,7 +24,7 @@ from agent_sandbox import (
 )
 from agent_sandbox.backend import SandboxResult, SandboxSpec
 from agent_sandbox.docker_backend import LocalDockerBackend
-from agent_sandbox.errors import NotImplementedYet, RootfulDockerRefused
+from agent_sandbox.errors import DockerUnavailable, NotImplementedYet, RootfulDockerRefused
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 
@@ -45,6 +45,7 @@ def user(tmp_path, monkeypatch, clean_env):
                        ("CONFIG_FILE", root / "config.json")):
         monkeypatch.setattr(config, name, path)
     monkeypatch.setattr(config, "docker_env", lambda: {"DOCKER_HOST": "unix:///nowhere"})
+    monkeypatch.setitem(config.DEFAULTS, "cpus", "8")       # whatever this machine has
     monkeypatch.setattr(plugins, "HOST_PLUGINS", home / ".claude" / "plugins")
     monkeypatch.setattr(credentials, "CREDENTIALS_FILE", home / ".claude" / ".credentials.json")
     monkeypatch.setattr(credentials, "CLAUDE_STATE_FILE", home / ".claude.json")
@@ -213,13 +214,29 @@ def test_a_rootful_daemon_is_refused_before_any_container_starts(home, tmp_path,
         calls.append(argv[1])
         return subprocess.CompletedProcess(argv, 0, '["name=seccomp,profile=builtin"]\n', "")
 
-    monkeypatch.setattr(docker_backend.shutil, "which", lambda name: "/usr/bin/docker")
+    monkeypatch.setattr(docker_backend.shutil, "which", lambda name, path: "/usr/bin/docker")
     monkeypatch.setattr(subprocess, "run", docker)
     monkeypatch.setattr(subprocess, "Popen", lambda argv, **kw: pytest.fail(f"started {argv}"))
     monkeypatch.setattr(admission, "acquire", lambda *a, **kw: None)
     with pytest.raises(RootfulDockerRefused):
         LocalDockerBackend().run(minimal_spec(tmp_path))
     assert calls == ["info"]
+
+
+def test_a_docker_outside_the_tools_path_is_an_error_with_a_remedy(home, tmp_path, monkeypatch):
+    """The user's PATH has a docker, but the tool runs it with a PATH of its own."""
+    theirs, ours = tmp_path / "homebrew", tmp_path / "usr-bin"
+    theirs.mkdir()
+    ours.mkdir()
+    (theirs / "docker").write_text("#!/bin/sh\nexit 0\n")
+    (theirs / "docker").chmod(0o755)
+    monkeypatch.setenv("PATH", str(theirs))
+    monkeypatch.setattr(config, "docker_env", lambda: {
+        "PATH": str(ours), "DOCKER_HOST": "unix:///nowhere"})
+    with pytest.raises(DockerUnavailable) as e:
+        LocalDockerBackend().preflight()
+    assert str(ours) in e.value.message
+    assert "rootless Docker" in e.value.remedy and "README" in e.value.remedy
 
 
 # ---------------------------------------------------------------- disclosure

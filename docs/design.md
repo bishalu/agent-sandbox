@@ -30,6 +30,8 @@ function, `_launch` in `cli.py`, in this order:
 
 `test_run_and_enter_are_the_same_launch` compares the Docker command, the printed lines and the record of the two.
 
+The package can also be used as a library. The docstring of `agent_sandbox/__init__.py` has an example.
+
 | Module | What it holds |
 |---|---|
 | `cli.py` | arguments, printing, the launch |
@@ -63,7 +65,8 @@ it to. The host user, their configuration and the image are trusted.
 | API key and GitHub token | passed by name, so the value is not on the command line, in the record or in the output | `test_secrets_reach_the_container_but_no_process_listing` |
 | Unmerged work | `rm`, `clean` and `--rm` check the worktree, its checked-out commit and its branch, and keep what they cannot check | `tests/test_removal.py` |
 
-The tests in `tests/integration/` need a real rootless Docker and run in CI. The others use stand-ins for Docker.
+The tests in `tests/integration/` need a real rootless Docker and run in CI, with a small image of their own rather than
+the shipped one. The others use a stand-in for Docker, or do not need it.
 
 ### What is not protected
 
@@ -75,14 +78,17 @@ The tests in `tests/integration/` need a real rootless Docker and run in CI. The
   before it makes or deletes a sandbox branch, and stops if it finds one. An agent still running in another sandbox of
   the same repository could add one just after that look. Git you run yourself does not look at all.
 - **History.** Refs and objects of the repository are writable, because committing needs them. An agent can delete or
-  rewrite branches. Run against a clone to protect them.
-- **What the agent is given.** It can read and send away the workspace, seeded secrets, your Claude login and, with
+  rewrite branches. Run against a separate clone to protect them. A clone made from a path on the same machine shares its
+  object files with the original through hard links, so make it with `git clone --no-hardlinks`.
+- **What the agent is given.** It can read and send away the workspace, the repository's history and git settings
+  (including a password in a remote's URL), seeded secrets, your plugins and skills, your Claude login and, with
   `--with-github-auth`, your `gh` token with all its scopes. The network is open unless you pass `--network none`.
 - **Other sandboxes, in part.** All sandboxes share one set of package caches, so one could leave a bad package for
   another. The caches are separate from your own.
 - **Values Docker keeps.** Docker stores variables in the container's configuration while it exists. Variables from
   `container_env` are also on the Docker command line, so do not put secrets there.
 - **Logs.** The output of a command run without a terminal is kept in `runs/<id>/`, including any secret it prints.
+- **Disk space.** Nothing limits what a container writes. Admission, below, only looks at free space before a start.
 - **The kernel.** A container is not a virtual machine.
 - **`--direct`.** The agent works on your live checkout, with its `.git` writable. Only a lock against a second `--direct`
   run guards it.
@@ -126,7 +132,19 @@ those paths. The registries are copied, so the sandbox cannot change the host's.
 **Admission is optional.** Without it, starts take no global lock and never wait. With it, a start needs a recent sample in
 the memory log, room in the memory budget and free disk. A stale log refuses, because old numbers would look like free
 memory. Low disk refuses at once, because waiting does not free it. One lock covers the reading and the start, so two
-launches cannot both take the last of the memory.
+launches cannot both take the last of the memory. A run tagged `--tag milestone=<n>` also holds a lock, so that a
+repository has one such run at a time. `--tag lane=<name>` gives it a separate lock for each lane.
+
+**The CPU default depends on the machine.** Docker refuses a `--cpus` value above the number of CPUs, so the default is 8
+or that number, whichever is smaller. A value the user sets is passed on unchanged.
+
+**Pinned tools, unpinned apt.** The base image and the tools copied from vendors' images are pinned by digest, for amd64
+and arm64 together. The GitHub CLI and pnpm are pinned by version and checksum, Claude Code and Pi by lockfile, and
+Playwright by version, which also decides the Chromium build. Packages from Ubuntu's archive are not pinned: the archive
+drops old versions, and a private snapshot of it would be one more thing to keep up. CI builds amd64 only.
+
+**An old agent home is kept.** When the image files change, containers get the new image but each home keeps its old
+settings. The tool says so and changes nothing, because the home also holds the conversation.
 
 **No image build beside a running sandbox.** A build competes with it for memory and disk. `--force-build` overrides.
 
@@ -137,7 +155,7 @@ launches cannot both take the last of the memory.
 - gVisor cannot enforce resource limits under rootless Docker, so `--experimental-gvisor` gives them up and says so.
 - Git does not work inside a sandbox made from a submodule or a linked worktree. The start prints a warning.
 - The Claude login is mounted read-only, so a token refreshed inside is not saved. `doctor` warns when under an hour is
-  left on it.
+  left on it. Running `claude` on the host refreshes it.
 - A copied workspace has no history to compare with, so removing one always needs `rm --force`.
 - Two containers may run in one sandbox at once, and they share its files. Their writes to `run.json` can overwrite each
   other. Removal therefore asks Docker as well as the record.

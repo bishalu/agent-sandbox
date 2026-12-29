@@ -39,7 +39,9 @@ DEFAULT_DOCKER_HOST = f"unix:///run/user/{UID}/docker.sock"
 
 DEFAULTS = {
     "mode": "safe",
-    "cpus": "8",
+    # Docker refuses a limit above the number of CPUs, so 8 would stop every
+    # start on a smaller machine. A value the user sets is passed on as it is.
+    "cpus": str(min(8, os.cpu_count() or 8)),
     "memory": "16g",
     "pids": 2048,
     "timeout": "12h",

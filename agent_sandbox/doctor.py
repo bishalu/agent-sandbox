@@ -80,8 +80,8 @@ def run_checks(quick=False, with_quota=False):
     checks.append(Check(
         "WSL2 environment", PASS if is_wsl else WARN,
         platform.uname().release,
-        "" if is_wsl else "Not WSL — the tool still works, but the WSL-specific "
-                          "performance notes in the README will not apply.",
+        "" if is_wsl else "Not WSL2. On Linux that is fine, and the README's WSL2 "
+                          "notes do not apply. Other systems are not supported.",
     ))
 
     # --- systemd user manager ---
@@ -119,11 +119,13 @@ def run_checks(quick=False, with_quota=False):
     ))
 
     # --- docker present ---
-    if shutil.which("docker") is None:
-        checks.append(Check("docker CLI", FAIL, "not found on PATH",
-                            "Install rootless Docker (see README setup)."))
+    docker = shutil.which("docker", path=env["PATH"])
+    if docker is None:
+        checks.append(Check("docker CLI", FAIL, f"not found in {env['PATH']}",
+                            "Install rootless Docker (see README setup), or link yours "
+                            "into /usr/local/bin."))
         return checks
-    checks.append(Check("docker CLI", PASS, shutil.which("docker")))
+    checks.append(Check("docker CLI", PASS, docker))
 
     # --- daemon reachable + rootless ---
     backend = LocalDockerBackend()
@@ -384,8 +386,8 @@ def _host_checks(cfg):
                 f"{'expired' if left < 0 else f'{mins} min left'}",
                 "" if not soon else
                 "The read-only credentials mount cannot persist a refresh inside a sandbox.\n"
-                "     Run `claude` on the host once to refresh before a long run, or see the\n"
-                "     README on CLAUDE_CODE_OAUTH_TOKEN if refresh proves unreliable.",
+                "     Run `claude` on the host once to refresh it before a long run\n"
+                "     (docs/design.md, Known limits).",
             ))
     return checks
 
@@ -911,8 +913,7 @@ def _drift_checks():
     if drifted:
         checks.append(Check(
             "agent home drift", WARN, ", ".join(drifted),
-            "These sandboxes were seeded from an older image. Re-seed with\n"
-            "     agent-sandbox rm <id> && agent-sandbox <repo>  (or keep using them knowingly).",
+            "The image files have changed since these agent homes were made. " + agent_home.DRIFT_ADVICE,
         ))
     return checks
 

@@ -53,10 +53,13 @@ class LocalDockerBackend(SandboxBackend):
                               capture_output=True, text=True, **kw)
 
     def preflight(self):
-        if shutil.which("docker") is None:
+        # Looked for where `_docker` will look, not on the user's own PATH.
+        path = self._env["PATH"]
+        if shutil.which("docker", path=path) is None:
             raise DockerUnavailable(
-                "docker is not installed or not on PATH",
-                "Install rootless Docker: see the setup section of the README.",
+                f"no docker program in {path}, the only folders agent-sandbox looks in",
+                "Install rootless Docker on Linux or WSL2: see the setup section of the README.\n"
+                "If yours is in another folder, link it into /usr/local/bin.",
             )
         p = self._docker(["info", "--format", "{{json .SecurityOptions}}"])
         if p.returncode != 0:

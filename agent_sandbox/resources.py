@@ -1,6 +1,6 @@
 """Resource configuration: parsing, defaults, and docker argv rendering.
 
-Defaults: cpus 8, memory 16g, pids 2048, timeout 12h.
+Defaults: cpus 8, or all of them on a smaller machine; memory 16g, pids 2048, timeout 12h.
 Deliberately generous: an agent runs whole builds and test suites, so a
 sandbox must not behave like a tiny CI container.
 """
