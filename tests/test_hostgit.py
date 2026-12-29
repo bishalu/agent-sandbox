@@ -10,7 +10,7 @@ import subprocess
 
 import pytest
 
-from agent_sandbox import agent_home, cleanup, cli, config, hostgit, image, plugins, worktree
+from agent_sandbox import agent_home, cli, config, hostgit, image, plugins, worktree
 from agent_sandbox.backend import SandboxResult
 from agent_sandbox.docker_backend import LocalDockerBackend
 from agent_sandbox.metadata import RunRecord
@@ -44,7 +44,8 @@ def user(tmp_path, monkeypatch, clean_env):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
     monkeypatch.setenv("AGENT_SANDBOX_HOME", str(root))
     monkeypatch.setattr(plugins, "HOST_PLUGINS", home / ".claude" / "plugins")
-    monkeypatch.setattr(cleanup, "managed_container_names", set)
+    monkeypatch.setattr(config, "run_docker",
+                        lambda args: subprocess.CompletedProcess(args, 0, "", ""))
     home.mkdir()
     (home / ".gitconfig").write_text("[user]\n\tname = Tester\n\temail = t@example.com\n")
     config.ensure_dirs()

@@ -16,7 +16,7 @@ import secrets
 import shutil
 import sys
 
-from . import config, gitdir, hostgit
+from . import config, gitdir, hostgit, state
 from .errors import LockHeld, RepoError, WorktreeError
 from . import locks
 from .locks import PidLock
@@ -319,29 +319,45 @@ def reopen(sandbox_id):
     path = rec.data.get("workspace")
     if not path or not pathlib.Path(path).exists():
         return None
-    return Workspace(sandbox_id, path, rec.data.get("workspace_kind") or "worktree",
-                     repo=rec.data.get("repo"), branch=rec.data.get("branch"))
+    return recorded(sandbox_id, rec)
+
+
+def recorded(sandbox_id, rec):
+    """The Workspace a run record (or None) describes, whether or not it still exists."""
+    data = rec.data if rec else {}
+    return Workspace(sandbox_id, data.get("workspace") or config.WORKTREES / sandbox_id,
+                     data.get("workspace_kind") or "worktree",
+                     repo=data.get("repo"), branch=data.get("branch"))
 
 
 def unsaved_work(ws):
     """Why removing this workspace would lose work (R-04); empty when it would not."""
-    if not ws.path.exists():
-        return []
+    present = ws.path.exists()
+    if not present and (ws.kind == "copy" or not ws.repo or not pathlib.Path(ws.repo).exists()):
+        return []                  # neither a folder nor a branch is left to remove
     if ws.kind == "copy":
         return ["a copied workspace, whose changes cannot be checked"]
     if not ws.repo:
         return ["no record of its source repository, so its changes cannot be checked"]
-    _repair_pointers(ws)
     reasons = []
-    if has_uncommitted_work(ws):
-        reasons.append("uncommitted changes")
-    nested = nested_repositories(ws)
-    if nested:
-        reasons.append(f"a nested repository ({', '.join(map(repr, nested))})")
+    if present:
+        _repair_pointers(ws)
+        if has_uncommitted_work(ws):
+            reasons.append("uncommitted changes")
+        nested = nested_repositories(ws)
+        if nested:
+            reasons.append(f"a nested repository ({', '.join(map(repr, nested))})")
     ahead = unpushed_commits(ws)
-    if ahead:
-        reasons.append(f"{ahead} commit(s) not present on any other branch")
+    if ahead is None:
+        reasons.append("commits git could not check")
+    elif ahead:
+        # Ids only: an agent wrote the messages, and this reaches a terminal.
+        named = ", ".join(ahead[:NAMED_COMMITS]) + (", ..." if len(ahead) > NAMED_COMMITS else "")
+        reasons.append(f"{len(ahead)} commit(s) not present on any other branch ({named})")
     return reasons
+
+
+NAMED_COMMITS = 5
 
 
 def _repair_pointers(ws):
@@ -377,16 +393,31 @@ def _is_empty(path):
 
 
 def unpushed_commits(ws):
-    """Commits on this branch not contained in any other ref (R-04)."""
+    """Ids of the commits no other branch or remote holds (R-04), on the
+    worktree's checkout and on the sandbox branch, since an agent can leave
+    that branch and removal deletes both. None when git cannot say.
+
+    Asked of the source repository, which keeps both when the worktree's
+    folder is gone.
+    """
+    tips = []
+    if ws.path.exists() or (hostgit.locate(ws.repo)[1] / "worktrees" / ws.path.name).exists():
+        tips.append(f"worktrees/{ws.path.name}/HEAD")
+    if ws.branch:
+        # A branch that is gone prints nothing; a broken one prints a warning,
+        # and is kept here so that the count fails on it.
+        ref = f"refs/heads/{ws.branch}"
+        p = hostgit.run(ws.repo, "for-each-ref", ref)
+        if p.returncode != 0 or p.stdout or p.stderr:
+            tips.append(ref)
+    if not tips:
+        return []
     # --exclude patterns for --branches are matched against the short name
     # (no refs/heads/ prefix); with the prefix the sandbox branch was never
     # excluded and this always returned 0, so the guard never fired.
-    p = hostgit.run_in_worktree(
-        ws.path, ws.repo, "log", "--oneline", "HEAD", "--not",
-        "--exclude=agent-sandbox/*", "--branches", "--remotes")
-    if p.returncode != 0:
-        return 0
-    return len([l for l in p.stdout.splitlines() if l.strip()])
+    p = hostgit.run(ws.repo, "rev-list", "--abbrev-commit", *tips, "--not",
+                    "--exclude=agent-sandbox/*", "--branches", "--remotes", "--")
+    return p.stdout.split() if p.returncode == 0 else None
 
 
 SANDBOX_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
@@ -409,14 +440,15 @@ def _inside(path, root):
     return path != root and root in path.parents
 
 
-def remove(sandbox_id, force=False):
-    """Remove a sandbox workspace. Refuses to discard work unless forced."""
+def remove(sandbox_id, force=False, keep_in_use=False):
+    """Remove a sandbox workspace. Refuses to discard work, or to remove a
+    sandbox in use, unless forced. `keep_in_use` keeps the second refusal
+    even when forced, for a sweep, where the user named no sandbox."""
     from .metadata import RunRecord
     require_sandbox_id(sandbox_id)
     rec = RunRecord.load(sandbox_id)
-    path = pathlib.Path(rec.data["workspace"]) if rec and rec.data.get("workspace") else \
-        config.WORKTREES / sandbox_id
-    kind = (rec.data.get("workspace_kind") if rec else None) or "worktree"
+    ws = recorded(sandbox_id, rec)
+    path, kind, repo = ws.path, ws.kind, ws.repo
 
     if kind == "direct":
         # A --direct run has no workspace of ours: it used the real checkout.
@@ -428,7 +460,7 @@ def remove(sandbox_id, force=False):
                 f"record and logs:\n  agent-sandbox rm {sandbox_id} --force",
             )
         run_dir = config.RUNS / sandbox_id
-        gitdir.guard_removal(run_dir, rec.data.get("repo") if rec else None)
+        gitdir.guard_removal(run_dir, repo)
         if run_dir.exists():
             shutil.rmtree(run_dir, ignore_errors=True)
         return True
@@ -438,8 +470,14 @@ def remove(sandbox_id, force=False):
             f"refusing to remove {path}: not a sandbox worktree under {config.WORKTREES}",
             "The record's workspace path is outside the worktrees directory; inspect it by hand.",
         )
-    repo = rec.data.get("repo") if rec else None
-    ws = Workspace(sandbox_id, path, kind, repo=repo)
+    if keep_in_use or not force:
+        why = state.in_use(sandbox_id, rec, state.containers())
+        if why:
+            raise WorktreeError(
+                f"{sandbox_id} is in use ({why}) — refusing to delete",
+                f"See what it is doing: agent-sandbox status {sandbox_id}\n"
+                f"  Then, if you really want it gone: agent-sandbox rm {sandbox_id} --force",
+            )
     if not force:
         what = unsaved_work(ws)
         if what:
@@ -458,9 +496,8 @@ def remove(sandbox_id, force=False):
         if path.exists():
             _repair_pointers(ws)
         hostgit.run(repo, *hostgit.AGENT_FILES, "worktree", "remove", "--force", path)
-        branch = rec.data.get("branch") if rec else None
-        if branch:
-            hostgit.run(repo, "branch", "-D", branch)
+        if ws.branch:
+            hostgit.run(repo, "branch", "-D", ws.branch)
         hostgit.run(repo, "worktree", "prune")
 
     if path.exists():

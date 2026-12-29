@@ -506,14 +506,19 @@ def cmd_clean(args):
                 if not res["candidates"]:
                     print(f"nothing to remove: no sandboxes older than "
                           f"{args.older_than}d ({len(res['young'])} newer, "
-                          f"{len(res['protected'])} protected)")
+                          f"{len(res['protected'])} protected, "
+                          f"{len(res['active'])} in use)")
             else:
                 for sid in res["removed"]:
                     print(f"removed {sid}")
                 if not res["removed"]:
                     print(f"no sandboxes older than {args.older_than}d to remove")
             for p in res["protected"]:
-                print(f"kept {p['id']}: {p['reason']} (use --force to override)")
+                print(f"kept {p['id']}: {p['reason']}"
+                      + ("" if args.force else " (use --force to override)"))
+            for a in res["active"]:
+                print(f"kept {a['id']}: {a['reason']}; only `{PROG} rm {a['id']} --force` "
+                      "removes it")
 
     if args.docker:
         actions = cleanup.docker_prune(dry_run=args.dry_run)
@@ -817,12 +822,15 @@ def build_parser():
 
     sp = sub.add_parser("rm", help="remove a sandbox workspace")
     sp.add_argument("sandbox_id")
-    sp.add_argument("--force", action="store_true")
+    sp.add_argument("--force", action="store_true",
+                    help="remove it even if it is in use or holds uncommitted "
+                         "changes or unmerged commits")
 
     sp = sub.add_parser("clean", help="sweep old sandboxes / docker junk")
     sp.add_argument("--older-than", type=int, default=14, metavar="DAYS")
     sp.add_argument("--force", action="store_true",
-                    help="also remove sandboxes holding uncommitted work")
+                    help="also remove sandboxes holding uncommitted changes or "
+                         "unmerged commits, but never one in use")
     sp.add_argument("--docker", action="store_true",
                     help="also prune dangling images, build cache, our containers")
     sp.add_argument("--docker-only", action="store_true")

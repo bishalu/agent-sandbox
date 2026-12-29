@@ -324,9 +324,8 @@ def test_status_is_in_known_and_the_shorthand_still_routes_to_run(home, fake_pro
 # ---------------------------------------------------------------- survey
 def test_survey_reports_the_derived_state(home, monkeypatch):
     monkeypatch.setattr(cleanup.worktree, "has_uncommitted_work", lambda p: False)
-    monkeypatch.setattr(cleanup.worktree, "unpushed_commits", lambda p: 0)
-    s = cleanup.survey(older_than_days=0, container_exists=lambda n: False,
-                       pid_alive=lambda p: None)
+    monkeypatch.setattr(cleanup.worktree, "unpushed_commits", lambda p: [])
+    s = cleanup.survey(older_than_days=0, containers=dict, pid_alive=lambda p: None)
     rows = {r["id"]: r for r in s["removable"] + s["protected"] + s["young"]}
     assert rows["vibeset-dj-ecfa0e5c"]["state"] == "crashed"
     assert rows["vibeset-dj-ecfa0e5c"]["status"] == "crashed"

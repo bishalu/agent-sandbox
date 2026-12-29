@@ -9,7 +9,7 @@ import datetime
 import shutil
 
 from . import config, state, worktree
-from .errors import RepoError
+from .errors import RepoError, WorktreeError
 from .metadata import RunRecord
 
 
@@ -30,28 +30,23 @@ def age_days(rec):
     return (now - then).total_seconds() / 86400.0
 
 
-def managed_container_names():
-    """Every container carrying this tool's label, in one docker call."""
-    p = _docker(["ps", "-a", "--filter", f"label={config.LABEL_MANAGED}=true",
-                 "--format", "{{.Names}}"])
-    if p.returncode != 0:
-        return set()
-    return {l.strip() for l in p.stdout.splitlines() if l.strip()}
-
-
-def survey(older_than_days=14, container_exists=None, pid_alive=None):
-    """Classify sandboxes into removable / protected without deleting anything.
+def survey(older_than_days=14, containers=None, pid_alive=None):
+    """Classify sandboxes into removable / protected / active without deleting
+    anything. Protected ones hold work, active ones are in use.
 
     `status` is the derived top-level status and `state` the derived sandbox
     state (state.derive_record), not what run.json happens to say: a record
     a dead launcher left at running reads as crashed here. The probes are
     injectable; by default one `docker ps` and os.kill(pid, 0) answer them.
+    When Docker does not answer, an unfinished container counts as up.
     """
-    if container_exists is None:
-        names = managed_container_names()
-        container_exists = names.__contains__
+    names = (containers or state.containers)()
     pid_alive = pid_alive or state.pid_alive
-    removable, protected, young = [], [], []
+
+    def container_exists(name):
+        return names is None or name in names
+
+    removable, protected, active, young = [], [], [], []
     for rec in RunRecord.all():
         sid = rec.sandbox_id
         path = rec.data.get("workspace")
@@ -66,34 +61,47 @@ def survey(older_than_days=14, container_exists=None, pid_alive=None):
         if age < older_than_days:
             young.append(info)
             continue
-        ws = worktree.reopen(sid)
-        reasons = worktree.unsaved_work(ws) if ws else []
+        in_use = state.in_use(sid, rec, names, pid_alive)
+        if in_use:
+            info["reason"] = f"in use ({in_use})"
+            active.append(info)
+            continue
+        reasons = worktree.unsaved_work(worktree.recorded(sid, rec))
         if reasons:
             info["reason"] = " and ".join(reasons)
             protected.append(info)
         else:
             removable.append(info)
-    return {"removable": removable, "protected": protected, "young": young}
+    return {"removable": removable, "protected": protected, "active": active,
+            "young": young}
 
 
 def clean(older_than_days=14, force=False, dry_run=False):
-    """Age-based sweep that never silently discards useful work (R-14)."""
+    """Age-based sweep that never silently discards useful work (R-14).
+
+    `force` discards work, but never removes a sandbox in use. Both are checked
+    again at each removal, since the survey may be minutes old by then.
+    """
     s = survey(older_than_days)
     targets = list(s["removable"])
+    protected = s["protected"]
     if force:
-        targets += s["protected"]
+        targets += protected
+        protected = []
     removed = []
     if not dry_run:
         for t in targets:
             try:
-                worktree.remove(t["id"], force=True)
+                worktree.remove(t["id"], force=force, keep_in_use=True)
                 removed.append(t["id"])
+            except WorktreeError as e:     # it changed since the survey
+                protected.append({**t, "reason": e.message})
             except RepoError:
                 raise                      # a planted git file: the user must see its name
             except Exception:
                 pass
     return {"removed": removed, "candidates": targets,
-            "protected": [] if force else s["protected"], "young": s["young"]}
+            "protected": protected, "active": s["active"], "young": s["young"]}
 
 
 def docker_usage():
@@ -122,9 +130,9 @@ def docker_prune(dry_run=False):
     ours = [l for l in p.stdout.strip().splitlines() if l.strip()]
     for line in ours:
         cid = line.split()[0]
-        if not dry_run:
-            _docker(["rm", "-f", cid])
-        actions["containers"].append(line)
+        # No -f: Docker refuses one that has started since, and it is left alone.
+        if dry_run or _docker(["rm", cid]).returncode == 0:
+            actions["containers"].append(line)
 
     if not dry_run:
         # Dangling (untagged) images only — no -a, so tagged images survive.
