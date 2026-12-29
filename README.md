@@ -1,6 +1,12 @@
 # agent-sandbox
 
-Let a coding agent loose on your repository without letting it loose on your machine.
+Run a coding agent on your repository in a disposable container, on its own branch, away from your checkout.
+
+> **Known limitation: this is not yet a security boundary against a hostile agent.** An agent can change git files that are
+> shared with your host so that code runs there later, when you use git on that repository or when `agent-sandbox` runs git
+> itself, as `rm`, `clean` and creating a sandbox do. The read-only mounts block some of these routes, not all of them. A fix
+> is in progress. Until it ships, use this only with agents and inputs you trust. Running against a separate clone protects
+> your history, but it does not close this gap.
 
 `agent-sandbox .` gives the agent its own git worktree on its own branch, inside a hardened rootless-Docker container that is thrown away when it exits. The work survives on the branch. The container does not.
 
@@ -21,7 +27,7 @@ No per-repository setup, and no assumptions about language or test runner.
 
 **Secrets arrive on their own.** A worktree starts with tracked files only. List your gitignored `.env` under `worktree_seed` in the config and every new sandbox gets a copy, permissions intact. Only gitignored paths are copied, so nothing can end up in a commit. Each start refreshes the copies from the host, so a rotated key arrives, unless the run changed a copy: that file is kept and named in a warning (never its contents). The record of what was copied lives in the run directory, outside the worktree.
 
-**Git works inside.** Commit, branch, rebase, stash, all on the sandbox branch. Push is denied for the Claude operator, and the parts of `.git` that could run code on your host the next time you type `git` are mounted read-only.
+**Git works inside.** Commit, branch, rebase, stash, all on the sandbox branch. Push is denied for the Claude operator. Git's hooks and main config are mounted read-only, which blocks some of the ways a change to `.git` could run code on your host, but not all of them (see [What it does not stop](#what-it-does-not-stop)).
 
 **Skills and plugins ride along.** Host skill directories mount read-only at `/root/.claude/skills/`; list `~/.claude/skills` itself and every skill comes. Installed Claude Code plugins are mirrored too, registries copied and their caches mounted read-only at their host paths, so the sandbox runs the same stack as the host. Secrets listed under `worktree_seed` are refreshed on every start.
 
@@ -39,7 +45,8 @@ Hardening on every run: rootless Docker only, `no-new-privileges`, all capabilit
 
 - The agent holds your Claude OAuth token. It can spend your quota and read the workspace.
 - Network is open by default. `--network none` is the only restriction on offer.
-- The repository's git common directory is read-write, so an agent can delete refs or prune objects. The overlays stop code execution on your host. They do nothing about history loss. Run untrusted agents against a clone.
+- Code execution on your host through git. The read-only mounts do not cover every git file an agent can change, so git commands run on the host after a session, by you or by `agent-sandbox`, can run code the agent planted.
+- History loss. The repository's git common directory is read-write, so an agent can delete refs or prune objects. Run against a clone to protect your history.
 - Inside the container the process is root. Under rootless Docker that maps to your own host user, so it cannot exceed your privileges.
 - A container is not a VM. A kernel exploit is still a kernel exploit.
 - `--direct` runs on your live checkout with no isolation at all, guarded by a lock and nothing else.
