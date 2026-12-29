@@ -14,24 +14,14 @@ import pathlib
 import re
 import secrets
 import shutil
-import subprocess
+import sys
 
-from . import config
+from . import config, gitdir, hostgit
 from .errors import LockHeld, RepoError, WorktreeError
 from . import locks
 from .locks import PidLock
 
 _SLUG = re.compile(r"[^a-z0-9]+")
-
-
-def _run(args, cwd=None, check=True):
-    p = subprocess.run(args, cwd=cwd, capture_output=True, text=True)
-    if check and p.returncode != 0:
-        raise WorktreeError(
-            f"command failed: {' '.join(args)}\n{p.stderr.strip()}",
-            "Check the repository state and try again.",
-        )
-    return p
 
 
 def slugify(name):
@@ -44,38 +34,17 @@ def new_sandbox_id(repo_path):
     return f"{slugify(pathlib.Path(repo_path).name)}-{secrets.token_hex(4)}"
 
 
-def is_git_repo(path):
-    p = subprocess.run(
-        ["git", "-C", str(path), "rev-parse", "--show-toplevel"],
-        capture_output=True, text=True,
-    )
-    return p.returncode == 0
-
-
 def repo_root(path):
-    p = subprocess.run(
-        ["git", "-C", str(path), "rev-parse", "--show-toplevel"],
-        capture_output=True, text=True,
-    )
-    if p.returncode != 0:
-        return None
-    return pathlib.Path(p.stdout.strip())
+    return hostgit.toplevel(path)
 
 
-def current_branch(path):
-    p = subprocess.run(
-        ["git", "-C", str(path), "rev-parse", "--abbrev-ref", "HEAD"],
-        capture_output=True, text=True,
-    )
+def current_branch(root):
+    p = hostgit.run(root, "rev-parse", "--abbrev-ref", "HEAD")
     return p.stdout.strip() if p.returncode == 0 else None
 
 
-def has_commits(path):
-    p = subprocess.run(
-        ["git", "-C", str(path), "rev-parse", "HEAD"],
-        capture_output=True, text=True,
-    )
-    return p.returncode == 0
+def has_commits(root):
+    return hostgit.run(root, "rev-parse", "HEAD").returncode == 0
 
 
 def on_windows_filesystem(path):
@@ -153,8 +122,20 @@ def create(target, sandbox_id=None, direct=False):
                 "(a worktree needs a commit to branch from).",
             )
         dest.parent.mkdir(parents=True, exist_ok=True)
-        _run(["git", "-C", str(root), "worktree", "add", "-b", branch,
-              str(dest), "HEAD"])
+        # An agent can move the source branch, so the files checked out may be
+        # its own. Relative pointers would not resolve at /workspace.
+        filters = hostgit.unsafe_filters(root)
+        if filters:
+            print("agent-sandbox: warning: git filters not applied in the sandbox, since they "
+                  f"could run a file an agent edited: {', '.join(filters)}", file=sys.stderr)
+        p = hostgit.run(root, *hostgit.AGENT_FILES, "-c", "worktree.useRelativePaths=false",
+                        "worktree", "add", "-b", branch, dest, "HEAD",
+                        **hostgit.filters_off(filters))
+        if p.returncode != 0:
+            raise WorktreeError(
+                f"git worktree add failed for {root}\n{p.stderr.strip()}",
+                "Check the repository state and try again.",
+            )
         return Workspace(sid, dest, "worktree", repo=root, branch=branch)
 
     # Not a git repo: copy into an isolated workspace (R-04).
@@ -284,7 +265,7 @@ def seed(ws, paths, manifest=None):
         src = root / rel
         if not src.exists():
             continue
-        p = _run(["git", "-C", str(root), "check-ignore", "-q", "--", rel], check=False)
+        p = hostgit.run(root, "check-ignore", "-q", "--", rel)
         if p.returncode != 0:
             warnings.append(
                 f"worktree_seed: {rel} is not gitignored in {root}; not copied "
@@ -342,33 +323,67 @@ def reopen(sandbox_id):
                      repo=rec.data.get("repo"), branch=rec.data.get("branch"))
 
 
-def has_uncommitted_work(path):
+def unsaved_work(ws):
+    """Why removing this workspace would lose work (R-04); empty when it would not."""
+    if not ws.path.exists():
+        return []
+    if ws.kind == "copy":
+        return ["a copied workspace, whose changes cannot be checked"]
+    if not ws.repo:
+        return ["no record of its source repository, so its changes cannot be checked"]
+    _repair_pointers(ws)
+    reasons = []
+    if has_uncommitted_work(ws):
+        reasons.append("uncommitted changes")
+    nested = nested_repositories(ws)
+    if nested:
+        reasons.append(f"a nested repository ({', '.join(map(repr, nested))})")
+    ahead = unpushed_commits(ws)
+    if ahead:
+        reasons.append(f"{ahead} commit(s) not present on any other branch")
+    return reasons
+
+
+def _repair_pointers(ws):
+    common = gitdir.common_dir(ws.repo)
+    if common is not None:
+        gitdir.repair_pointers(ws, common)
+
+
+def has_uncommitted_work(ws):
     """True if the worktree holds changes that would be lost by removal (R-04)."""
-    path = pathlib.Path(path)
-    if not path.exists():
-        return False
-    if not is_git_repo(path):
-        return True                  # a copied workspace: never assume disposable
-    p = subprocess.run(["git", "-C", str(path), "status", "--porcelain"],
-                       capture_output=True, text=True)
-    if p.returncode != 0:
+    # Untracked files are asked for by name: a repository can hide them.
+    p = hostgit.run_in_worktree(ws.path, ws.repo, "status", "--porcelain",
+                                "--ignore-submodules=all", "--untracked-files=normal")
+    return p.returncode != 0 or bool(p.stdout.strip())
+
+
+def nested_repositories(ws):
+    """Repositories the index links to that have content here. Git is never run
+    in one, because its settings are the agent's, so its work counts as unsaved."""
+    p = hostgit.run_in_worktree(ws.path, ws.repo, "ls-files", "--stage", "-z")
+    links = [entry.partition("\t")[2] for entry in p.stdout.split("\0")
+             if entry.startswith("160000 ")]
+    return [rel for rel in links if not _is_empty(ws.path / rel)]
+
+
+def _is_empty(path):
+    try:
+        return not path.is_symlink() and not any(path.iterdir())
+    except FileNotFoundError:
         return True
-    return bool(p.stdout.strip())
+    except OSError:
+        return False
 
 
-def unpushed_commits(path):
+def unpushed_commits(ws):
     """Commits on this branch not contained in any other ref (R-04)."""
-    path = pathlib.Path(path)
-    if not path.exists() or not is_git_repo(path):
-        return 0
     # --exclude patterns for --branches are matched against the short name
     # (no refs/heads/ prefix); with the prefix the sandbox branch was never
     # excluded and this always returned 0, so the guard never fired.
-    p = subprocess.run(
-        ["git", "-C", str(path), "log", "--oneline", "HEAD", "--not",
-         "--exclude=agent-sandbox/*", "--branches", "--remotes"],
-        capture_output=True, text=True,
-    )
+    p = hostgit.run_in_worktree(
+        ws.path, ws.repo, "log", "--oneline", "HEAD", "--not",
+        "--exclude=agent-sandbox/*", "--branches", "--remotes")
     if p.returncode != 0:
         return 0
     return len([l for l in p.stdout.splitlines() if l.strip()])
@@ -412,9 +427,8 @@ def remove(sandbox_id, force=False):
                 "There is no sandbox workspace to delete. To clear just its run "
                 f"record and logs:\n  agent-sandbox rm {sandbox_id} --force",
             )
-        from .gitdir import guard_removal
         run_dir = config.RUNS / sandbox_id
-        guard_removal(run_dir, rec.data.get("repo") if rec else None)
+        gitdir.guard_removal(run_dir, rec.data.get("repo") if rec else None)
         if run_dir.exists():
             shutil.rmtree(run_dir, ignore_errors=True)
         return True
@@ -424,37 +438,30 @@ def remove(sandbox_id, force=False):
             f"refusing to remove {path}: not a sandbox worktree under {config.WORKTREES}",
             "The record's workspace path is outside the worktrees directory; inspect it by hand.",
         )
-    if path.exists() and not force:
-        dirty = has_uncommitted_work(path)
-        ahead = unpushed_commits(path)
-        if dirty or ahead:
-            what = []
-            if dirty:
-                what.append("uncommitted changes")
-            if ahead:
-                what.append(f"{ahead} commit(s) not present on any other branch")
+    repo = rec.data.get("repo") if rec else None
+    ws = Workspace(sandbox_id, path, kind, repo=repo)
+    if not force:
+        what = unsaved_work(ws)
+        if what:
             raise WorktreeError(
                 f"{sandbox_id} has {' and '.join(what)} — refusing to delete",
                 f"Inspect it first: agent-sandbox enter {sandbox_id}\n"
                 f"  Then, if you really want it gone: agent-sandbox rm {sandbox_id} --force",
             )
 
-    repo = rec.data.get("repo") if rec else None
     # Never delete anything inside the host repository's git directory, which
     # a 1.1 sandbox mounts read-write (R-20). Only the worktree, its branch,
     # and our own run directory are ours to remove.
-    from .gitdir import guard_removal
-    guard_removal(path, repo)
-    guard_removal(config.RUNS / sandbox_id, repo)
+    gitdir.guard_removal(path, repo)
+    gitdir.guard_removal(config.RUNS / sandbox_id, repo)
     if repo and pathlib.Path(repo).exists() and kind == "worktree":
-        subprocess.run(["git", "-C", str(repo), "worktree", "remove",
-                        "--force", str(path)], capture_output=True, text=True)
+        if path.exists():
+            _repair_pointers(ws)
+        hostgit.run(repo, *hostgit.AGENT_FILES, "worktree", "remove", "--force", path)
         branch = rec.data.get("branch") if rec else None
         if branch:
-            subprocess.run(["git", "-C", str(repo), "branch", "-D", branch],
-                           capture_output=True, text=True)
-        subprocess.run(["git", "-C", str(repo), "worktree", "prune"],
-                       capture_output=True, text=True)
+            hostgit.run(repo, "branch", "-D", branch)
+        hostgit.run(repo, "worktree", "prune")
 
     if path.exists():
         shutil.rmtree(path, ignore_errors=True)

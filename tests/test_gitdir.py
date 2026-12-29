@@ -4,7 +4,7 @@ import subprocess
 
 import pytest
 
-from agent_sandbox import config, gitdir, worktree
+from agent_sandbox import config, gitdir, mounts, worktree
 from agent_sandbox.errors import MountError
 
 
@@ -31,7 +31,8 @@ def ws(repo, tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("path", [
     "config", "config.worktree", "HEAD", "index", "hooks", "modules", "worktrees",
-    "worktrees/src-00000001/config.worktree"])
+    "worktrees/src-00000001/config.worktree",
+    "worktrees/src-00000001/commondir", "worktrees/src-00000001/gitdir"])
 def test_overlay_is_read_only(repo, ws, path):
     common, warning = gitdir.check(repo)
     assert warning is None
@@ -40,6 +41,13 @@ def test_overlay_is_read_only(repo, ws, path):
     assert overlay.read_only
     assert overlay.docker_args()[1].endswith(",ro")
     assert overlay not in trusted
+
+
+def test_the_worktrees_pointer_is_read_only_at_both_places_it_is_mounted(repo, ws):
+    mounted, _ = gitdir.git_mounts(ws, repo / ".git")
+    pointers = [m for m in mounted if m.host == ws.path / ".git"]
+    assert [m.container for m in pointers] == ["/workspace/.git", str(ws.path / ".git")]
+    assert all(m.read_only for m in pointers)
 
 
 def test_read_write_mounts_are_exactly_the_trusted_set(repo, ws):
@@ -66,12 +74,20 @@ def test_a_missing_overlay_source_is_replaced_by_an_empty_one(repo, ws):
     assert not (repo / ".git" / "modules").exists()
 
 
-def test_a_linked_worktree_source_gets_a_warning_and_no_git_mounts(repo, tmp_path):
+def test_a_linked_worktree_source_gets_a_warning_and_no_shared_git_mounts(
+        repo, tmp_path, monkeypatch):
     linked = tmp_path / "linked"
     _git(repo, "worktree", "add", "-q", str(linked))
     common, warning = gitdir.check(linked)
     assert common is None
     assert "linked worktree" in warning
+    # The agent could still change the pointer, so that is read-only there too.
+    monkeypatch.setattr(config, "WORKTREES", tmp_path / "worktrees")
+    ws = worktree.create(linked, sandbox_id="linked-00000001")
+    plan = mounts.plan_for(ws, {})
+    assert warning in plan.warnings
+    assert [(m.host, m.container, m.read_only) for m in plan.mounts] == [
+        (ws.path / ".git", "/workspace/.git", True)]
 
 
 def test_a_workspace_git_did_not_create_is_refused(repo, tmp_path):

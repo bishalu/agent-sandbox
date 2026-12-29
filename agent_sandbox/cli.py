@@ -15,7 +15,7 @@ import re
 import sys
 
 from . import (admission, agent_home, cleanup, config, credentials, doctor, gitdir,
-               memlog, plugins, image, mounts, resources, state, worktree)
+               hostgit, memlog, plugins, image, mounts, resources, state, worktree)
 from .backend import SandboxSpec
 from .docker_backend import LocalDockerBackend
 from .errors import AdmissionRefused, AdmissionTimeout, SandboxError
@@ -87,6 +87,17 @@ def _describe_plan(plan, mounted):
         _eprint(f"[{PROG}] mount: {m.host} → {m.container} ({m.to_dict()['mode']}, {m.purpose})")
     for w in plan.warnings:
         _eprint(f"{PROG}: warning: {w}")
+
+
+def _planted_file(ws):
+    """The error naming a file the agent left to redirect the host's git, or None."""
+    if ws.kind == "copy":
+        return None
+    try:
+        hostgit.locate(ws.repo)
+    except SandboxError as e:
+        return e
+    return None
 
 
 # ---------------------------------------------------------------- run
@@ -263,6 +274,7 @@ def cmd_run(args, command):
         result = backend.run(spec)
     finally:
         ws.release()
+    planted = _planted_file(ws)
 
     # --rm disposes of the workspace, but only on a clean exit AND only when
     # the guard agrees: commits that exist on no other branch, or
@@ -296,6 +308,8 @@ def cmd_run(args, command):
                 _eprint(f"[{PROG}] workspace preserved: {ws.path}")
                 _eprint(f"[{PROG}] resume with: {PROG} {args.repo}   "
                         f"(or: {PROG} enter {ws.sandbox_id}; --new for a fresh one)")
+    if planted:
+        return _fail(planted)
     return result.exit_code
 
 
@@ -367,8 +381,11 @@ def cmd_enter(args, command):
         stream_output=not args.json, mounts=plan.mounts, env=plan.env,
     )
     result = backend.run(spec)
+    planted = _planted_file(ws)
     if args.json:
         print(json.dumps(result.to_dict(), indent=2))
+    if planted:
+        return _fail(planted)
     return result.exit_code
 
 

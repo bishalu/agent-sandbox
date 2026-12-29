@@ -18,9 +18,8 @@ record all use.
 
 import os
 import pathlib
-import subprocess
 
-from . import config
+from . import config, hostgit
 from .errors import MountError
 
 # Where the container's HOME lives; mirrors credentials.CONTAINER_HOME.
@@ -137,8 +136,15 @@ def plan_for(workspace, cfg, home=None, resources=None):
         plan.mounts += plugins.mounts(cfg)
     if workspace.kind == "worktree":
         common, warning = gitdir.check(workspace.repo)
+        real = common or gitdir.common_dir(workspace.repo)
+        if real is not None:
+            gitdir.require_admin_dir(workspace, real)
+            gitdir.repair_pointers(workspace, real)
         if warning:
             plan.warnings.append(warning)
+            # Git does not work in there, but the agent could still change
+            # the pointer that git on the host follows.
+            plan.mounts.append(gitdir.pointer_mount(workspace, "/workspace"))
         elif common is not None:
             git, trusted = gitdir.git_mounts(workspace, common)
             plan.mounts += git
@@ -204,8 +210,7 @@ def skill_mounts(cfg):
 
 # ---------------------------------------------------------------- git identity
 def _git_config(repo, key):
-    p = subprocess.run(["git", "-C", str(repo), "config", "--get", key],
-                       capture_output=True, text=True)
+    p = hostgit.run(repo, "config", "--get", key)
     return p.stdout.strip() if p.returncode == 0 else ""
 
 

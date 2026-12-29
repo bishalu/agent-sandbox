@@ -49,6 +49,85 @@ def test_git_commits_inside_while_the_overlays_refuse_writes(host):
     assert host.git("log", "-1", "--format=%s", result["branch"]) == "inside\n"
 
 
+def test_the_worktree_pointers_cannot_be_written_deleted_or_replaced(host):
+    result, out = host.run("""
+        cd /workspace
+        admin=$(git rev-parse --absolute-git-dir)
+        outside=$(cat "$admin/gitdir")                  # the worktree at its host path
+        test "$outside" != /workspace/.git && test -f "$outside" || exit 1
+        for f in /workspace/.git "$outside" "$admin/commondir" "$admin/gitdir"; do
+            before=$(cat "$f")
+            (echo x > "$f") 2>/dev/null && echo "WROTE $f"
+            rm -f "$f" 2>/dev/null && echo "DELETED $f"
+            mv "$f" "$f.moved" 2>/dev/null && echo "MOVED $f"
+            echo x > "$(dirname "$f")/other" || exit 1  # the folder itself is writable
+            mv -f "$(dirname "$f")/other" "$f" 2>/dev/null && echo "REPLACED $f"
+            test "$(cat "$f")" = "$before" || echo "CHANGED $f"
+            echo checked
+        done""")
+    assert result["exit_code"] == 0, out
+    assert out.split() == ["checked"] * 4
+
+
+def test_everyday_git_works_with_the_pointers_read_only(host):
+    result, out = host.run("""
+        set -ex
+        cd /workspace
+        commit() { echo "$1" > "$1"; git add "$1"; git commit -qm "$1"; }
+        start=$(git rev-parse --abbrev-ref HEAD)
+        commit one
+        git switch -qc topic;       commit two
+        git switch -q "$start";     commit three
+        git merge -q --no-ff -m merged topic
+        git switch -qc picked HEAD~1
+        git cherry-pick topic
+        git switch -qc rebased topic; commit four
+        git rebase -q "$start"
+        echo stashed >> one; git stash -q; git stash pop -q; git checkout -q one
+        git switch -q "$start"
+        git branch -D picked
+        git gc -q --prune=now
+        git worktree prune
+        git fsck --strict
+        git status --porcelain""")
+    assert result["exit_code"] == 0, out
+    subjects = host.git("log", "--format=%s", result["branch"]).split()
+    assert sorted(subjects) == ["init", "merged", "one", "three", "two"]
+    assert host.git("log", "-1", "--format=%s", "rebased") == "four\n"
+
+
+def test_nothing_the_agent_plants_runs_when_the_host_cleans_up(host):
+    marker = host.home / "PLANTED_CODE_RAN"
+    result, out = host.run(f"""
+        cd /workspace
+        admin=$(git rev-parse --absolute-git-dir)
+        common=$(git rev-parse --path-format=absolute --git-common-dir)
+        outside=$(dirname "$(cat "$admin/gitdir")")
+        git init -q evil
+        git -C evil config core.fsmonitor "touch '{marker}'; false"
+        printf '#!/bin/sh\ntouch "{marker}"\n' > hook && chmod +x hook
+        for h in reference-transaction post-index-change; do cp hook evil/.git/hooks/$h; done
+        (echo "gitdir: $outside/evil/.git" > .git) 2>/dev/null
+        (echo "$outside/evil/.git" > "$admin/commondir") 2>/dev/null
+        git init -q sub && cd sub && echo '* filter=x' > .gitattributes && echo 1 > f
+        git add . && git -c user.name=a -c user.email=a@example.com commit -qm nested && cd ..
+        git add sub && git commit -qm gitlink || exit 1
+        git -C sub config filter.x.clean "touch '{marker}'; cat" && echo 2 > sub/f
+        echo "$outside/evil/.git" > "$common/commondir"
+        echo planted""")
+    assert "planted" in out
+    planted = host.repo / ".git" / "commondir"
+    sweep = ("clean", "--older-than", "0", "--dry-run")
+    for command in (("rm", result["sandbox_id"]), sweep):
+        p = host.tool(*command)
+        assert p.returncode == 1 and str(planted) in p.stderr, p.stderr
+    planted.unlink()
+    p = host.tool("rm", result["sandbox_id"])
+    assert p.returncode == 1 and "nested repository ('sub')" in p.stderr, p.stderr
+    assert "nested repository" in host.tool(*sweep).stdout
+    assert not marker.exists()
+
+
 def test_a_process_over_the_memory_limit_is_killed(host):
     # With no newline to stop at, tail holds all 256 MB in memory.
     script = "head -c 256M /dev/zero | tail -n 1 > /dev/null"

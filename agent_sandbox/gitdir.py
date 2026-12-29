@@ -17,6 +17,9 @@ narrowest mount that makes git work:
   <repo>/.git/worktrees           read-only   } (fsmonitor, hooks, hooksPath,
   <repo>/.git/worktrees/<id>      read-write  }  submodule dirs, other
   <repo>/.git/worktrees/<id>/config.worktree  read-only  } worktrees' config)
+  <repo>/.git/worktrees/<id>/commondir, gitdir  read-only  } the pointers git
+  <worktree>/.git                 read-only at both places   } follows to find
+                                  the worktree is mounted    } those settings
   <repo>/.git/HEAD, <repo>/.git/index  read-only: the main checkout's own
                                   state, which the worktree never needs
 
@@ -24,17 +27,27 @@ The parent checkout itself is never mounted. An overlay whose host source
 does not exist is served from an empty file or directory under
 runs/<id>/git-overlays/ so the overlay is never skipped. What stays writable
 is documented in README as the accepted residual exposure: refs and objects
-of the host repository, which an agent can create, rewrite, or delete.
+of the host repository, which an agent can create, rewrite, or delete. The
+worktree's own HEAD, index, logs and rebase state stay writable too: git
+replaces them by rename, which a file mount would block.
+
+The pointers are also checked, and repaired, before every start and removal
+(`repair_pointers`): a sandbox made before they were mounted read-only may
+already hold a changed one.
 
 Only a repository whose common dir is `<repo>/.git` qualifies. A submodule
 or a repository that is itself a linked worktree keeps the 1.0 behaviour
 (no git mounts) with a warning, rather than failing after the branch exists.
 """
 
+import os
 import pathlib
-import subprocess
+import secrets
+import stat
+import sys
+import tempfile
 
-from . import config
+from . import config, hostgit
 from .errors import MountError
 from .mounts import Mount
 
@@ -48,11 +61,7 @@ RO_FILES = ("config", "config.worktree", "HEAD", "index")
 
 def common_dir(path):
     """Absolute git common dir for `path`, or None when it is not a repo."""
-    p = subprocess.run(
-        ["git", "-C", str(path), "rev-parse", "--path-format=absolute",
-         "--git-common-dir"],
-        capture_output=True, text=True,
-    )
+    p = hostgit.run(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
     if p.returncode != 0 or not p.stdout.strip():
         return None
     return pathlib.Path(p.stdout.strip()).resolve()
@@ -92,16 +101,31 @@ def _overlay_source(sandbox_id, real, kind):
     return stand_in
 
 
-def git_mounts(workspace, common):
-    """The mount set for one worktree sandbox. Returns (mounts, trusted)."""
-    sid = workspace.sandbox_id
-    ws_path = pathlib.Path(workspace.path).resolve()
-    admin = common / "worktrees" / ws_path.name
+def _admin_dir(workspace, common):
+    return common / "worktrees" / pathlib.Path(workspace.path).resolve().name
+
+
+def require_admin_dir(workspace, common):
+    admin = _admin_dir(workspace, common)
     if not admin.is_dir():
         raise MountError(
             f"worktree admin directory missing: {admin}",
             "The worktree was not created by git. Remove the sandbox and retry.",
         )
+    return admin
+
+
+def pointer_mount(workspace, container):
+    """The worktree's `.git` file, read-only over the worktree mounted at `container`."""
+    return Mount(pathlib.Path(workspace.path).resolve() / ".git", f"{container}/.git",
+                 read_only=True, purpose="git-overlay")
+
+
+def git_mounts(workspace, common):
+    """The mount set for one worktree sandbox. Returns (mounts, trusted)."""
+    sid = workspace.sandbox_id
+    ws_path = pathlib.Path(workspace.path).resolve()
+    admin = require_admin_dir(workspace, common)
 
     trusted = [
         Mount(common, common, purpose="git-common-dir"),
@@ -118,7 +142,69 @@ def git_mounts(workspace, common):
     overlays.append(Mount(_overlay_source(sid, admin / "config.worktree", "file"),
                           admin / "config.worktree", read_only=True,
                           purpose="git-overlay"))
+    for name in ("commondir", "gitdir"):
+        overlays.append(Mount(admin / name, admin / name, read_only=True,
+                              purpose="git-overlay"))
+    overlays.append(pointer_mount(workspace, "/workspace"))
+    overlays.append(pointer_mount(workspace, ws_path))
     return trusted + overlays, trusted
+
+
+def repair_pointers(workspace, common):
+    """Put back, with a warning, any git pointer that is not what git wrote.
+
+    Compared as text rather than by where it leads: a path through a symlink
+    in the worktree can lead somewhere else a moment later.
+    """
+    ws_path = pathlib.Path(workspace.path).resolve()
+    admin = _admin_dir(workspace, common)
+    if not admin.is_dir():
+        return                                  # nothing for the pointers to join
+    for path, accepted in ((ws_path / ".git", (f"gitdir: {admin}",)),
+                           (admin / "commondir", ("../..", str(common))),
+                           (admin / "gitdir", (str(ws_path / ".git"),))):
+        if _read_pointer(path) in [os.fsencode(text) for text in accepted]:
+            continue
+        kept = _replace_pointer(path, os.fsencode(accepted[0]) + b"\n")
+        print(f"agent-sandbox: warning: {path} was changed so that git would look elsewhere "
+              "for its settings; it has been repaired"
+              + (f" and what was there kept as {kept}" if kept else ""), file=sys.stderr)
+
+
+def _read_pointer(path):
+    """The file's text without its line end; None when it is not a plain file."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        return os.read(fd, 65536).rstrip(b"\r\n")
+    finally:
+        os.close(fd)
+
+
+def _replace_pointer(path, content):
+    """Swap in a new file, never writing through what is there. A directory
+    may hold work, so it is renamed; returns its new path."""
+    kept = None
+    try:
+        if path.is_dir() and not path.is_symlink():
+            kept = path.with_name(f"{path.name}.replaced-{secrets.token_hex(4)}")
+            path.rename(kept)
+        fd, tmp = tempfile.mkstemp(prefix=f"{path.name}.", dir=path.parent)
+        with open(fd, "wb") as f:
+            f.write(content)
+            os.fchmod(fd, 0o644)
+        os.replace(tmp, path)
+    except OSError as e:
+        raise MountError(
+            f"{path} was changed so that git would look elsewhere for its settings, "
+            f"and it could not be repaired: {e}",
+            "Make its folder writable, then run the command again.",
+        ) from e
+    return kept
 
 
 def guard_removal(path, repo):

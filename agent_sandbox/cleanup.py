@@ -9,6 +9,7 @@ import datetime
 import shutil
 
 from . import config, state, worktree
+from .errors import RepoError
 from .metadata import RunRecord
 
 
@@ -65,11 +66,10 @@ def survey(older_than_days=14, container_exists=None, pid_alive=None):
         if age < older_than_days:
             young.append(info)
             continue
-        dirty = worktree.has_uncommitted_work(path) if path else False
-        ahead = worktree.unpushed_commits(path) if path else 0
-        if dirty or ahead:
-            info["reason"] = ("uncommitted changes" if dirty else
-                              f"{ahead} commit(s) not on any other branch")
+        ws = worktree.reopen(sid)
+        reasons = worktree.unsaved_work(ws) if ws else []
+        if reasons:
+            info["reason"] = " and ".join(reasons)
             protected.append(info)
         else:
             removable.append(info)
@@ -88,6 +88,8 @@ def clean(older_than_days=14, force=False, dry_run=False):
             try:
                 worktree.remove(t["id"], force=True)
                 removed.append(t["id"])
+            except RepoError:
+                raise                      # a planted git file: the user must see its name
             except Exception:
                 pass
     return {"removed": removed, "candidates": targets,

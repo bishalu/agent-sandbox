@@ -16,8 +16,8 @@ import subprocess
 import tempfile
 import time
 
-from . import (admission, agent_home, cleanup, config, credentials, image, locks,
-               memlog, mounts, resources, state, worktree)
+from . import (admission, agent_home, cleanup, config, credentials, hostgit, image,
+               locks, memlog, mounts, resources, state, worktree)
 from .backend import SandboxSpec
 from .docker_backend import LocalDockerBackend
 from .errors import SandboxError
@@ -304,12 +304,13 @@ def run_checks(quick=False, with_quota=False):
 # ---------------------------------------------------------------- v1.1 checks
 def _throwaway_repo():
     d = pathlib.Path(tempfile.mkdtemp(prefix="agent-sandbox-doctor-"))
-    subprocess.run(["git", "init", "-q", "-b", "main", str(d)], check=True)
-    subprocess.run(["git", "-C", str(d), "config", "user.email", "doctor@agent-sandbox.local"], check=True)
-    subprocess.run(["git", "-C", str(d), "config", "user.name", "agent-sandbox doctor"], check=True)
+    hostgit.git("init", "-q", "-b", "main", d).check_returncode()
     (d / "README").write_text("doctor probe\n")
-    subprocess.run(["git", "-C", str(d), "add", "README"], check=True)
-    subprocess.run(["git", "-C", str(d), "commit", "-q", "-m", "probe"], check=True)
+    for args in (("config", "user.email", "doctor@agent-sandbox.local"),
+                 ("config", "user.name", "agent-sandbox doctor"),
+                 ("add", "README"),
+                 ("commit", "-q", "-m", "probe")):
+        hostgit.run(d, *args).check_returncode()
     return d
 
 
@@ -326,8 +327,7 @@ def _host_checks(cfg):
         checks.append(Check("git identity", FAIL, e.message, e.remedy or ""))
     finally:
         shutil.rmtree(d, ignore_errors=True)
-    glob_email = subprocess.run(["git", "config", "--global", "user.email"],
-                                capture_output=True, text=True).stdout.strip()
+    glob_email = hostgit.git("config", "--global", "user.email").stdout.strip()
     checks.append(Check(
         "global git identity", PASS if glob_email else WARN,
         glob_email or "not set",
@@ -806,8 +806,8 @@ def _sandbox_probe(cfg, with_quota=False):
         if settings is not None:
             checks.append(slice_cgroup_check(out1, settings, slice_cgroup_dir().exists()))
         ok = r1.status == "completed" and "COMMIT_OK" in out1
-        on_host = subprocess.run(["git", "-C", str(ws.path), "log", "--oneline"],
-                                 capture_output=True, text=True).stdout.count("\n")
+        on_host = hostgit.run_in_worktree(
+            ws.path, ws.repo, "log", "--oneline").stdout.count("\n")
         checks.append(Check(
             "worktree sandbox commit", PASS if ok and on_host >= 2 else FAIL,
             "commit inside the sandbox is visible on the host branch" if ok and on_host >= 2

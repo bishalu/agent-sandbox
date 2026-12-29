@@ -55,16 +55,19 @@ class Host:
         return subprocess.run(["git", "-C", str(self.repo), *args], check=True,
                               capture_output=True, text=True).stdout
 
-    def run(self, script, *flags):
-        """Run a bash script in a new sandbox: (result, everything it printed)."""
+    def tool(self, *args):
+        """Run the command line tool against this home."""
         env = {"PATH": os.environ["PATH"], "HOME": str(self.home)}
         if "DOCKER_HOST" in os.environ:
             env["DOCKER_HOST"] = os.environ["DOCKER_HOST"]
-        p = subprocess.run(
-            [sys.executable, "-m", "agent_sandbox", "run", str(self.repo), "--new", "--json",
-             "--image", self.image, "--cpus", "1", "--memory", "512m", "--timeout", "2m",
-             *flags, "--", "bash", "-c", script],
-            env=env, capture_output=True, text=True)
+        return subprocess.run([sys.executable, "-m", "agent_sandbox", *args],
+                              env=env, capture_output=True, text=True)
+
+    def run(self, script, *flags):
+        """Run a bash script in a new sandbox: (result, everything it printed)."""
+        p = self.tool("run", str(self.repo), "--new", "--json", "--image", self.image,
+                      "--cpus", "1", "--memory", "512m", "--timeout", "2m",
+                      *flags, "--", "bash", "-c", script)
         assert p.stdout, p.stderr
         result = json.loads(p.stdout)
         logs = [pathlib.Path(result["logs"][name]) for name in ("stdout", "stderr")]
