@@ -1,20 +1,11 @@
-"""Shared pytest setup.
-
-The repo ships no packaging (KTD9), so the package is imported from the
-checkout itself: put the repo root first on sys.path before any test runs.
-"""
+"""Shared pytest setup. The tests import the installed package: `uv run
+pytest` installs it first."""
 
 import os
-import pathlib
-import sys
 
 import pytest
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-
-from agent_sandbox import config  # noqa: E402  (needs the sys.path shim above)
+from agent_sandbox import config
 
 
 @pytest.fixture

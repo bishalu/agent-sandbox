@@ -155,7 +155,7 @@ Doctor and container output quoted here passed through the R-22 redactor.
 | Req | Verdict | Evidence |
 |---|---|---|
 | R-07 layer 2 (1.1) | PASS | Inside a sandbox `/root/.claude` was mode 700, `.credentials.json` and `.claude.json` 600. `claude -p --session-id <uuid>` under bypass returned `HOME_OK`. Host `~/.claude.json` still not mounted. See D-4 for the wording change. |
-| R-11 image (1.1) | PASS | Image build 91 s full, 6 s cached; the Dockerfile's own version assertions passed. Fingerprint changed when a file under `image/` changed and ignored `node_modules`. `doctor`: "pi-claude-bridge models: image template: 8, seeded home: 8". |
+| R-11 image (1.1) | PASS | Image build 91 s full, 6 s cached; the Dockerfile's own version assertions passed. Fingerprint changed when a file under `agent_sandbox/image/` changed and ignored `node_modules`. `doctor`: "pi-claude-bridge models: image template: 8, seeded home: 8". |
 | R-16 typed mounts | PASS | A missing `skill_mounts` entry failed before any worktree was created (worktrees before=2 after=2), naming the entry. A linked-worktree target ran with `trusted_mounts []` in `run.json` and a warning. Mounts are printed before each run and listed in `run.json` under `mounts`. |
 | R-17 environment | PASS | `env` inside the container, filtered to the named keys, showed `IS_SANDBOX=1`, `CLAUDE_CONFIG_DIR=/root/.claude`, `GIT_AUTHOR_EMAIL=local@example.test` (the throwaway repo's local identity, not the global one). `doctor`: "git identity: resolves (doctor@agent-sandbox.local for a repo with a local identity)". `doctor`: "root bypass gate (IS_SANDBOX): Claude Code accepts bypass as root inside the sandbox (no quota spent)". |
 | R-18 agent home | PASS | `/root/.claude` 700; `.credentials.json` and `.claude.json` 600. Seeded Pi home listed 8 `claude-bridge` models. `claude -p --session-id <uuid>` returned `HOME_OK`; after `agent-sandbox enter`, `claude -p --resume <uuid>` returned the remembered word `PELICAN` with the same session id, and `settings.json` mtime was unchanged (no re-seed). `doctor`: "agent home persists across runs: file written in run 1 present in run 2", "agent home template" PASS. |
@@ -184,7 +184,7 @@ branch behind. `cmd_run` now calls `mounts.skill_mounts(cfg)` right after
 **Gap 10: an empty `models.json` triggered a Pi schema warning.**
 The template seeded `models.json` as `{}`; Pi warned about the missing
 `providers` key on every start. The seed is now `{"providers": {}}` in
-`image/pi-agent-template/` and in `agent_home.ensure`.
+`agent_sandbox/image/pi-agent-template/` and in `agent_home.ensure`.
 
 ## Deliberate deviations from the spec, with justification
 
@@ -233,7 +233,7 @@ Findings F1 to F3 (major) and F4 to F14 (minor/notes) from the milestone review,
 | F7 pre-1.1 sandbox seeding undocumented | README and SPEC R-18 sentence added | n/a |
 | F8 test residue | `runs/t-repo-e6bc8b92` and its worktree removed | `runs/` and `worktrees/` hold only `fingerprinting-28fa9117` |
 | F9 deny list gaps | added `gh api|workflow|secret|gist`, `git -C * push`, `git branch --delete` | Under bypass, `claude -p` asked to run `git push origin main` reported the permission request was denied and nothing was pushed |
-| F10 build context | `image/.dockerignore` with `node_modules/` | image rebuilt |
+| F10 build context | `agent_sandbox/image/.dockerignore` with `node_modules/` | image rebuilt |
 | F12 `--read-only-root` with the agent home | tested | a file written to `/root/.claude` under `--read-only-root` was present after `enter --read-only-root` |
 | F13 `models.json` wording | sssf SPEC S3 and PLAN R5 updated to `{"providers": {}}` | n/a |
 | F14 direct-kind removal guard | `guard_removal` runs before the direct-kind `rmtree` | n/a |

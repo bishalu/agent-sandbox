@@ -34,7 +34,7 @@ from .mounts import CONTAINER_HOME, Mount
 DIRNAME = "agent-home"
 SEED_FILE = "seed.json"
 IMAGE_PI_TEMPLATE = "/opt/agent-sandbox/pi-agent-template"
-DEFAULT_TEMPLATE = config.ROOT / "templates" / "agent-home"
+DEFAULT_TEMPLATE = config.PACKAGE / "templates" / "agent-home"
 
 
 class AgentHome:

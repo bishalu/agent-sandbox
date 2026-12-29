@@ -541,7 +541,7 @@ def cmd_build(args):
     try:
         # KTD7: no image build beside a running sandbox, from either build path.
         image.refuse_build_while_running(force=args.force_build)
-        image.build(config.resolve("image", args.image), no_cache=args.no_cache)
+        image.build(no_cache=args.no_cache)
     except SandboxError as e:
         return _fail(e)
     return 0
@@ -822,7 +822,6 @@ def build_parser():
     sp.add_argument("--no-cache", action="store_true")
     sp.add_argument("--force-build", action="store_true",
                     help="build even while a managed container runs")
-    sp.add_argument("--image")
 
     sp = sub.add_parser("config", help="show or set persistent defaults")
     sp.add_argument("action", choices=["show", "set"])

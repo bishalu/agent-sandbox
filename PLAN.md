@@ -27,9 +27,9 @@ back to the spec.
     doctor.py       # health checks  (R-10)
     cleanup.py      # rm / clean / docker prune  (R-14)
     cli.py          # argparse wiring only  (R-08)
-  image/Dockerfile               # (R-11)
-  image/toolchain/  image/pi-agent-template/   # pinned Node tools and Pi template (1.1)
-  templates/agent-home/          # seeded Claude settings.json (R-18)
+    image/Dockerfile             # (R-11)
+    image/toolchain/  image/pi-agent-template/   # pinned Node tools and Pi template (1.1)
+    templates/agent-home/        # seeded Claude settings.json (R-18)
   config.json                    # user config, created on first run
   worktrees/  runs/  logs/  cache/{npm,pnpm,pip}
 ~/.local/bin/agent-sandbox -> ~/agent-sandbox/bin/agent-sandbox
@@ -73,7 +73,7 @@ holds the lock; stale lock reclaimed.
 
 ## M3 — Image
 
-Files: `image/Dockerfile`, `image.py` (R-11).
+Files: `agent_sandbox/image/Dockerfile`, `image.py` (R-11).
 
 - Ubuntu 24.04 base; one apt layer for system packages; Node LTS via NodeSource;
   pnpm via corepack; gh via its apt repo; Claude Code via
@@ -166,15 +166,15 @@ adds SPEC.md R-16 to R-22. Baseline commit `3ece0c7` is the untouched 1.0.0
 tree; every unit below is one commit on `main`.
 
 Files: `mounts.py` (R-16, R-17, R-19), `agent_home.py` (R-18), `gitdir.py`
-(R-20), `templates/agent-home/claude/settings.json`, `image/toolchain/`,
-`image/pi-agent-template/`, plus changes in `cli.py`, `credentials.py`,
+(R-20), `agent_sandbox/templates/agent-home/claude/settings.json`, `agent_sandbox/image/toolchain/`,
+`agent_sandbox/image/pi-agent-template/`, plus changes in `cli.py`, `credentials.py`,
 `config.py`, `metadata.py`, `docker_backend.py`, `worktree.py`, `image.py`,
-`doctor.py`, `image/Dockerfile`.
+`doctor.py`, `agent_sandbox/image/Dockerfile`.
 
 | Unit | Commit | What it delivers |
 |---|---|---|
 | U1 | `3ece0c7`, `deab465` | repository baseline, `.gitignore` for state and `config.json`, version 1.1.0 |
-| U2 | `176d619` | `uv`, `just`, `sqlite3`, Claude Code 2.1.263 and Pi 0.85.1 from a lockfile, Pi template with pi-claude-bridge 0.7.0 outside `/root`, image env, fingerprint over all of `image/` |
+| U2 | `176d619` | `uv`, `just`, `sqlite3`, Claude Code 2.1.263 and Pi 0.85.1 from a lockfile, Pi template with pi-claude-bridge 0.7.0 outside `/root`, image env, fingerprint over all of `agent_sandbox/image/` |
 | U3 | `45d29a3` | `Mount` and `SandboxSpec.mounts` rendered with `--mount`, `MountError`, `IS_SANDBOX`, `CLAUDE_CONFIG_DIR`, per-run git identity |
 | U4, U5 | `f0dbc87` | `agent_home.ensure`: 0700 home seeded once, `seed.json`, drift warning, writable per-sandbox `.claude.json`, 0600 credentials mountpoint, Pi home from the image; `skill_mounts` and `agent_home_template` config keys; `run.json` `agent_home` and `mounts` |
 | U6 | `8e91a1a` | `gitdir.check` before `worktree.create`, common-dir mount, second worktree mount, read-only overlays with stand-ins, `trusted_mounts`, removal guard, `--rm` through the unpushed-commit guard, `preflight()` first |
@@ -210,7 +210,7 @@ Acceptance (each observed and recorded in REVIEW.md, v1.1 section):
   prints the reason; removes it otherwise.
 - A container trapping SIGTERM sees the trap run under a timeout and the run
   ends `timed_out`.
-- A change to any file under `image/` flips `needs_build`; `node_modules` is
+- A change to any file under `agent_sandbox/image/` flips `needs_build`; `node_modules` is
   ignored.
 
 ## M9 — v1.2: worktree seeding (R-23)

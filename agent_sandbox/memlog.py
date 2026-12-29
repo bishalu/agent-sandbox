@@ -21,6 +21,7 @@ import pathlib
 import re
 import shutil
 import subprocess
+import sys
 import time
 
 from . import config
@@ -42,8 +43,11 @@ CGROUP_ROOT = config.user_manager_cgroup("user.slice")
 SLICE_CGROUP_ROOT = config.slice_cgroup(ResourceConfig.SLICE)
 CGROUP_ROOTS = (CGROUP_ROOT, SLICE_CGROUP_ROOT)
 
-TEMPLATE_DIR = pathlib.Path(__file__).resolve().parent.parent / "templates" / "systemd"
-BIN = pathlib.Path(__file__).resolve().parent.parent / "bin" / "agent-sandbox"
+TEMPLATE_DIR = config.PACKAGE / "templates" / "systemd"
+# What the service runs: the checkout's own shim, or in an installed package
+# the console script beside the interpreter.
+_SHIM = config.PACKAGE.parent / "bin" / "agent-sandbox"
+BIN = _SHIM if _SHIM.is_file() else pathlib.Path(sys.executable).parent / "agent-sandbox"
 UNIT_DIR = config.HOME / ".config" / "systemd" / "user"
 SERVICE = "agent-sandbox-memlog.service"
 TIMER = "agent-sandbox-memlog.timer"
@@ -404,7 +408,7 @@ def install(unit_dir=UNIT_DIR, bin_path=BIN, run=_systemctl):
         src = TEMPLATE_DIR / name
         if not src.is_file():
             raise SandboxError(f"missing template {src}",
-                               "The checkout is incomplete; restore templates/systemd/.")
+                               "The installation is incomplete; reinstall agent-sandbox.")
         text = src.read_text().replace("@BIN@", str(bin_path))
         dst = unit_dir / name
         dst.write_text(text)

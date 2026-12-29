@@ -157,14 +157,14 @@ rebuild triggered by Dockerfile fingerprint change. `build` forces a rebuild.
 1.1 addendum: the image also carries `uv` and `uvx` copied from the official
 image pinned by digest, `just`, `sqlite3`, and a Node toolchain (Claude Code
 2.1.263, Pi 0.85.1) installed with `npm ci` from a committed lockfile under
-`image/toolchain/`, so the pin is the lockfile rather than a version string.
+`agent_sandbox/image/toolchain/`, so the pin is the lockfile rather than a version string.
 `DISABLE_AUTOUPDATER=1`, `IS_SANDBOX=1`, and `CLAUDE_CONFIG_DIR=/root/.claude`
 are image environment. A Pi agent template with pi-claude-bridge 0.7.0
-(`image/pi-agent-template/`, its own lockfile) is built at
+(`agent_sandbox/image/pi-agent-template/`, its own lockfile) is built at
 `/opt/agent-sandbox/pi-agent-template`, outside `/root` because the runtime
 home mount shadows `/root`. The build fails unless the pinned versions report
 back and the template lists `claude-bridge` models. The fingerprint hashes
-every file under `image/` except `node_modules`, sorted by path.
+every file under `agent_sandbox/image/` except `node_modules`, sorted by path.
 
 ### R-12 Structure for future SSSF integration
 Separate modules: sandbox lifecycle, worktree lifecycle, execution, resource
@@ -227,7 +227,7 @@ permits, usage documented. Existing repos not modified during testing.
   the current image, `run`, `enter`, and `doctor` print a drift warning that
   names the re-seed procedure (`rm`, then recreate) and still start.
 - The Claude home is copied from the template named by the config key
-  `agent_home_template` (default `templates/agent-home`). The shipped
+  `agent_home_template` (default `agent_sandbox/templates/agent-home`). The shipped
   `settings.json` sets `permissions.defaultMode: bypassPermissions`,
   `skipDangerousModePermissionPrompt: true`, and a deny list covering
   `git push`, `gh pr|issue|release|repo`, `git worktree prune|repair|remove`,

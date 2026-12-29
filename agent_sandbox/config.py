@@ -8,6 +8,11 @@ import json
 import os
 import pathlib
 
+# Files shipped with the code: the image build context and the templates.
+PACKAGE = pathlib.Path(__file__).resolve().parent
+
+# State only: run records and git worktrees store absolute paths under ROOT, so
+# it stays put wherever the package is installed.
 HOME = pathlib.Path(os.path.expanduser("~"))
 ROOT = pathlib.Path(os.environ.get("AGENT_SANDBOX_HOME", HOME / "agent-sandbox"))
 
@@ -15,12 +20,12 @@ WORKTREES = ROOT / "worktrees"
 RUNS = ROOT / "runs"
 LOGS = ROOT / "logs"
 CACHE = ROOT / "cache"
-IMAGE_DIR = ROOT / "image"
-DOCKERFILE = IMAGE_DIR / "Dockerfile"
 CONFIG_FILE = ROOT / "config.json"
 LOCK_DIR = RUNS / ".locks"
 IMAGE_STATE = RUNS / ".image-state.json"
 
+IMAGE_DIR = PACKAGE / "image"
+DOCKERFILE = IMAGE_DIR / "Dockerfile"
 IMAGE_NAME = "agent-sandbox:base"
 
 # Labels let `clean --docker` find exactly our containers and nothing else (R-14).
@@ -43,7 +48,7 @@ DEFAULTS = {
     "disk_warn_gb": 40,
     # Persistent agent home (R-18): the template every new sandbox's
     # /root/.claude is seeded from. Relative to nothing; give an absolute path.
-    "agent_home_template": str(ROOT / "templates" / "agent-home"),
+    "agent_home_template": str(PACKAGE / "templates" / "agent-home"),
     # Host skill directories mounted read-only into every sandbox's
     # /root/.claude/skills/<basename> (R-19). List-valued: edit config.json
     # by hand; `config set` handles scalars only.
@@ -108,7 +113,7 @@ WSL_HOST_DISK = "/mnt/c"
 
 
 def ensure_dirs():
-    for d in (ROOT, WORKTREES, RUNS, LOGS, LOCK_DIR, IMAGE_DIR,
+    for d in (ROOT, WORKTREES, RUNS, LOGS, LOCK_DIR,
               CACHE / "npm", CACHE / "pnpm", CACHE / "pip", CACHE / "uv"):
         d.mkdir(parents=True, exist_ok=True)
 

@@ -181,14 +181,14 @@ Units land in the order below; U3 first so the instrument that decides the crash
 - **Goal.** A persistent one-minute memory log exists on the host, its samples parse with a staleness rule, and it records the reading that settles the crash hypothesis.
 - **Requirements.** R8. Cites KTD5.
 - **Dependencies.** None.
-- **Files.** `agent_sandbox/memlog.py` (new: `sample`, `install`, `parse_last_sample`, `minimum_since`), `agent_sandbox/cli.py` (`memlog install|sample|show` subcommand following the `build_parser` pattern and `KNOWN`), `templates/systemd/agent-sandbox-memlog.service` and `.timer` (new), `agent_sandbox/doctor.py` (a check that the timer is active and the last sample is fresh), `tests/test_memlog.py` (new), `tests/conftest.py` (new).
+- **Files.** `agent_sandbox/memlog.py` (new: `sample`, `install`, `parse_last_sample`, `minimum_since`), `agent_sandbox/cli.py` (`memlog install|sample|show` subcommand following the `build_parser` pattern and `KNOWN`), `agent_sandbox/templates/systemd/agent-sandbox-memlog.service` and `.timer` (new), `agent_sandbox/doctor.py` (a check that the timer is active and the last sample is fresh), `tests/test_memlog.py` (new), `tests/conftest.py` (new).
 - **Approach.**
   1. `sample()` writes one line to `~/agent-sandbox/logs/memory.log`: boot id, monotonic seconds, ISO time, `MemAvailable`, `SwapFree`, and `name=bytes` per running container, read from that container's `memory.current` under the user's delegated cgroup tree (ids from `docker ps`), with `docker stats --no-stream` as the fallback when the file is absent.
   2. `install` writes the two unit files from templates and runs `systemctl --user enable --now`; `show` prints the last samples and the minimum `MemAvailable` since a given time.
   3. `parse_last_sample(path, boot_id, monotonic_now)` returns the newest sample with its age or a stale marker (different boot id, age over the configured maximum, missing or malformed).
   4. The log rotates by truncating to the last 10 000 lines when it grows past 20 000, in `sample()`.
 - **Execution note.** Smoke-verify the timer on the host after install; the parser and the cgroup path resolution are unit-tested with fixture files.
-- **Patterns to follow.** `cleanup.disk_free_gb` for a small reading function; `doctor.Check` for the health row; `templates/agent-home` for shipped template files.
+- **Patterns to follow.** `cleanup.disk_free_gb` for a small reading function; `doctor.Check` for the health row; `agent_sandbox/templates/agent-home` for shipped template files.
 - **Test scenarios.**
   - A line from the current boot 60 s old: fresh, values parsed.
   - A line from another boot id: stale.
