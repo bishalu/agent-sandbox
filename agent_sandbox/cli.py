@@ -443,7 +443,8 @@ def cmd_clean(args):
                     print(f"nothing to remove: no sandboxes older than "
                           f"{args.older_than}d ({len(res['young'])} newer, "
                           f"{len(res['protected'])} protected, "
-                          f"{len(res['active'])} in use)")
+                          f"{len(res['active'])} in use, "
+                          f"{len(res['failed'])} not checked)")
             else:
                 for sid in res["removed"]:
                     print(f"removed {sid}")
@@ -455,6 +456,12 @@ def cmd_clean(args):
             for a in res["active"]:
                 print(f"kept {a['id']}: {a['reason']}; only `{PROG} rm {a['id']} --force` "
                       "removes it")
+        # Several sandboxes of one repository can fail for the same reason.
+        for f in res["failed"]:
+            _eprint(f"{PROG}: error: kept {f['id']}: {f['reason']}")
+        for remedy in dict.fromkeys(f["remedy"] for f in res["failed"] if f["remedy"]):
+            for line in remedy.splitlines():
+                _eprint(f"  → {line}")
 
     if args.docker:
         actions = cleanup.docker_prune(dry_run=args.dry_run)
@@ -472,7 +479,7 @@ def cmd_clean(args):
 
     if args.json:
         print(json.dumps(out, indent=2))
-    return 0
+    return 1 if "sandboxes" in out and out["sandboxes"]["failed"] else 0
 
 
 # ---------------------------------------------------------------- doctor

@@ -13,11 +13,14 @@ import subprocess
 
 import pytest
 
-from agent_sandbox import agent_home, cli, config, hostgit, image, plugins, worktree
+from agent_sandbox import (admission, agent_home, cli, config, gitdir, hostgit, image, plugins,
+                           worktree)
 from agent_sandbox.backend import SandboxResult
 from agent_sandbox.docker_backend import LocalDockerBackend
 from agent_sandbox.errors import RepoError
 from agent_sandbox.metadata import RunRecord
+
+REAL_RUN = LocalDockerBackend.run
 
 
 def _git(root, *args):
@@ -362,6 +365,21 @@ def test_the_list_is_kept_while_another_container_uses_the_sandbox(
     assert "rebase-merge" in capfd.readouterr().err
 
 
+def test_an_interrupted_wait_for_admission_leaves_no_list(
+        repo, ws, launched, monkeypatch):
+    def acquire(spec, **kw):
+        spec.record.wait().save()
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(admission, "acquire", acquire)
+    monkeypatch.setattr(LocalDockerBackend, "run", REAL_RUN)
+    assert cli.main(["enter", ws.sandbox_id, "--", "true"]) == 130
+    record = RunRecord.load(ws.sandbox_id).data
+    assert record["status"] == record["containers"][-1]["status"] == "failed"
+    _put(repo / ".git" / "rebase-merge" / "state")          # the user's own, later
+    assert cli.main(["rm", ws.sandbox_id]) == 0
+
+
 def _session(git, path, remote):
     """What an agent does with git in a day, a stopped rebase and merge included."""
     def commit(name, text="x\n"):
@@ -400,7 +418,7 @@ def _session(git, path, remote):
     git("gc", "-q", "--prune=now")
     git("maintenance", "run")
     git("worktree", "prune")
-    git("fsck")
+    git("fsck", "--lost-found", "--no-reflogs")
     # What git-lfs makes, without needing it here.
     _put(path / git("rev-parse", "--git-common-dir").stdout.strip() / "lfs" / "tmp" / "x")
 
@@ -440,13 +458,87 @@ def test_an_ordinary_session_raises_no_alarm(repo, ws, launched, capfd, rerere, 
     assert cli.main(["enter", ws.sandbox_id, "--", "true"]) == 0
     assert "unexpected" not in capfd.readouterr().err
     made = set(os.listdir(repo / ".git")) - before
-    assert made <= {"packed-refs", "shallow", "lfs", "rr-cache", "modules", "config.worktree"}
+    assert "lost-found" in made
+    assert made <= {"packed-refs", "shallow", "lfs", "lost-found", "rr-cache", "modules",
+                    "config.worktree"}
+
+
+@pytest.mark.parametrize("rerere", ["false", "true"])
+def test_the_users_own_session_during_a_run_raises_no_alarm(
+        repo, ws, launched, capfd, rerere, tmp_path):
+    """The same, in the main checkout."""
+    _git(repo, "config", "rerere.enabled", rerere)
+    remote = tmp_path / "remote"
+    _git(tmp_path, "clone", "-q", str(repo), str(remote))
+    _git(remote, "commit", "-q", "--allow-empty", "-m", "remote")
+
+    def git(*args, fails=False):
+        p = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+        assert (p.returncode != 0) == fails, p.stderr
+        return p
+
+    launched.inside = lambda: _session(git, repo, remote)
+    assert cli.main(["enter", ws.sandbox_id, "--", "true"]) == 0
+    assert "unexpected" not in capfd.readouterr().err
+    assert (repo / ".git" / "AUTO_MERGE").exists() or (repo / ".git" / "REBASE_HEAD").exists()
+
+
+# What finished or running work in the main checkout leaves, some of it only by
+# other versions of git than the one here.
+LEFT_BEHIND = ["COMMIT_EDITMSG", "EDIT_DESCRIPTION", "NOTES_EDITMSG", "TAG_EDITMSG", "FETCH_HEAD",
+               "ORIG_HEAD", "AUTO_MERGE", "REBASE_HEAD", "MERGE_RR", "index.lock", "HEAD.lock",
+               "config.lock", "next-index-123.lock", "packed-refs.lock", "packed-refs.new"]
+
+
+@pytest.mark.parametrize("name", LEFT_BEHIND)
+def test_what_the_users_git_leaves_is_accepted_as_a_plain_file_only(
+        repo, ws, launched, capfd, tmp_path, name):
+    path = repo / ".git" / name
+    launched.inside = path.touch
+    assert cli.main(["enter", ws.sandbox_id, "--", "true"]) == 0
+    path.unlink()
+    makers = [lambda: path.symlink_to(tmp_path)]
+    if name != "packed-refs.new":                # git makes that one in every worktree
+        makers.append(path.mkdir)
+    for make in makers:
+        launched.inside = make
+        assert cli.main(["enter", ws.sandbox_id, "--", "true"]) == 1
+        assert repr(str(path)) in capfd.readouterr().err
+        path.unlink() if path.is_symlink() else path.rmdir()
+
+
+def test_a_merge_record_that_is_not_empty_is_named(repo, ws, launched, capfd):
+    """Finished work leaves it empty, and git acts on the paths in it."""
+    launched.inside = lambda: _put(repo / ".git" / "MERGE_RR")
+    assert cli.main(["enter", ws.sandbox_id, "--", "true"]) == 1
+    assert "MERGE_RR" in capfd.readouterr().err
+
+
+def test_the_first_list_is_kept_when_the_sandbox_is_started_again(repo, ws):
+    """Something can appear between the check and the second list."""
+    gitdir.git_mounts(ws, repo / ".git")
+    (repo / ".git" / "rebase-merge").mkdir()
+    gitdir.git_mounts(ws, repo / ".git")
+    with pytest.raises(RepoError, match="rebase-merge"):
+        hostgit.locate(repo)
+
+
+def test_the_list_is_kept_while_another_start_is_being_prepared(repo, ws, launched, capfd):
+    """That one has no container or record yet, only the lock."""
+    other = worktree.reopen(ws.sandbox_id)
+    launched.inside = other.hold
+    assert cli.main(["enter", ws.sandbox_id, "--", "true"]) == 0
+    _put(repo / ".git" / "rebase-merge" / "state")
+    assert cli.main(["rm", ws.sandbox_id, "--force"]) == 1
+    assert "rebase-merge" in capfd.readouterr().err
+    other.release()
 
 
 # ---------------------------------------------------------------- links in the shared directory
-# Git follows these when it writes, so a branch made or deleted on the host
-# would make, delete or rewrite a file wherever the agent pointed them.
-LINKS = ["refs/heads/agent-sandbox", "logs/refs/heads/agent-sandbox", "logs", "packed-refs"]
+# Git follows these, so a branch made or deleted on the host would make, delete
+# or rewrite a file wherever they point, and a checkout could read one.
+LINKS = ["refs/heads/agent-sandbox", "logs/refs/heads/agent-sandbox", "logs", "packed-refs",
+         "refs/remotes", "objects/pack", "rr-cache", "lost-found", "lfs/objects"]
 
 
 @pytest.fixture(params=LINKS)
@@ -482,6 +574,113 @@ def test_a_link_in_the_shared_directory_stops_git_from_writing(
     assert str(link) in capfd.readouterr().err
     assert ws.path.exists() and launched == []
     assert code == 1
+
+
+@pytest.mark.parametrize("make", [os.mkfifo, lambda path: path.mkdir(0o300)],
+                         ids=["pipe", "unreadable"])
+def test_what_git_could_wait_on_or_we_cannot_see_stops_it_too(repo, ws, capfd, make):
+    path = repo / ".git" / "refs" / "heads" / "x"
+    make(path)
+    assert cli.main(["rm", ws.sandbox_id, "--force"]) == 1
+    assert repr(str(path)) in capfd.readouterr().err
+    path.rmdir() if path.is_dir() else path.unlink()
+    assert cli.main(["rm", ws.sandbox_id, "--force"]) == 0
+
+
+@pytest.fixture
+def private(user):
+    """Another repository of the user's, whose content no sandbox may get."""
+    root = user / "private"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    (root / "secret").write_text("PRIVATE\n")
+    _git(root, "add", ".")
+    _git(root, "commit", "-qm", "private")
+    _git(root, "repack", "-qad")
+    return root
+
+
+def _point_main_at(repo, private):
+    (repo / ".git" / "refs" / "heads" / "main").write_text(_git(private, "rev-parse", "HEAD"))
+
+
+def _by_alternates(repo, private):
+    _point_main_at(repo, private)
+    _put(repo / ".git" / hostgit.ALTERNATES)
+    (repo / ".git" / hostgit.ALTERNATES).write_text(f"{private}/.git/objects\n")
+
+
+def _by_links(repo, private):
+    for rel in ("refs/heads/main", "objects/pack"):
+        path = repo / ".git" / rel
+        path.rename(repo.parent / path.name)
+        path.symlink_to(private / ".git" / rel)
+
+
+def _by_pack_index(repo, private):
+    """Git joins the names in this index to its folder, whatever they are."""
+    packs = private / ".git" / "objects" / "pack"
+    _git(private, "multi-pack-index", "write")
+    (idx,) = packs.glob("*.idx")
+    for suffix in (".idx", ".pack"):
+        shutil.copy(idx.with_suffix(suffix), packs / f"p{suffix}")
+    name = "../../../../private/.git/objects/pack/"
+    name += "./" * ((len(idx.name) - len(name + "p.idx")) // 2) + "p.idx"
+    name = name.replace("pack/", "pack//", 1) if len(name) < len(idx.name) else name
+    assert len(name) == len(idx.name)
+    index = (packs / "multi-pack-index").read_bytes()
+    (repo / ".git" / "objects" / "pack" / "multi-pack-index").write_bytes(
+        index.replace(idx.name.encode(), name.encode()))
+    _point_main_at(repo, private)
+
+
+@pytest.mark.parametrize("ended", [True, False], ids=["ended", "running"])
+@pytest.mark.parametrize("change", [_by_alternates, _by_links, _by_pack_index])
+def test_no_sandbox_gets_the_content_of_another_repository(
+        repo, ws, private, launched, capfd, change, ended):
+    def new():
+        return cli.main([str(repo), "--new", "--", "true"])
+
+    codes = []
+
+    def inside():
+        change(repo, private)
+        launched.inside = lambda: None
+        if not ended:
+            codes.append(new())
+
+    launched.inside = inside
+    codes.append(cli.main(["enter", ws.sandbox_id, "--", "true"]))
+    codes.append(new())
+    assert list(config.WORKTREES.rglob("secret")) == []
+    if change is not _by_pack_index:             # that one is only left unread
+        assert set(codes) == {1}
+        assert "shared git directory" in capfd.readouterr().err
+
+
+def test_alternates_the_user_had_keep_working(user, repo, launched, capfd):
+    clone = user / "clone"
+    _git(user, "clone", "-q", "--shared", str(repo), str(clone))
+    listed = clone / ".git" / hostgit.ALTERNATES
+    before = listed.read_text()
+    assert cli.main([str(clone), "--new", "--", "true"]) == 0
+    (sandbox,) = config.WORKTREES.iterdir()
+    launched.inside = lambda: listed.write_text(before + "/elsewhere\n")
+    assert cli.main(["enter", sandbox.name, "--", "true"]) == 1
+    err = capfd.readouterr().err
+    assert str(listed) in err and f"do not delete it. It held: {before!r}" in err
+    listed.write_text(before)
+    assert cli.main(["rm", sandbox.name]) == 0
+
+
+def test_a_table_list_that_names_files_elsewhere_stops_git(repo, ws, capfd):
+    """The reftable format of refs: git deletes files by the names in it."""
+    path = repo / ".git" / "reftable" / "tables.list"
+    _put(path)
+    hostgit.locate(repo)
+    path.write_text("0x01-0x01-aa.ref\n../elsewhere.ref\n")
+    assert cli.main(["rm", ws.sandbox_id, "--force"]) == 1
+    assert str(path) in capfd.readouterr().err
 
 
 @pytest.mark.parametrize("name", ["sparse-checkout", "attributes", "exclude", "grafts"])
@@ -648,14 +847,52 @@ def test_git_is_told_where_the_worktrees_directories_are(repo, ws, marker, redir
     assert not marker.exists()
 
 
+@pytest.mark.parametrize("name", ["lint", "a=b", "with.dot"])
+def test_a_hook_in_the_users_settings_is_off(repo, ws, name):
+    """Git 2.54 and later run these whatever core.hooksPath says."""
+    _git(repo, "config", f"hook.{name}.command", "./hook.sh")
+    _git(repo, "config", f"hook.{name}.event", "post-index-change")
+    for p in (hostgit.run(repo, "config", "--get", f"hook.{name}.enabled"),
+              hostgit.run_in_worktree(ws.path, repo, "config", "--get", f"hook.{name}.enabled")):
+        assert p.stdout == "false\n"
+
+
+def test_new_worktrees_get_absolute_pointers(repo, ws):
+    """Relative ones would not resolve where the container mounts the worktree."""
+    _git(repo, "config", "worktree.useRelativePaths", "true")
+    other = worktree.create(repo, sandbox_id="src-00000002")
+    assert (other.path / ".git").read_text() == f"gitdir: {_admin(repo, other)}\n"
+
+
+def test_a_pipe_in_another_worktrees_state_stops_a_new_one(repo, ws, launched, capfd):
+    """Making a worktree reads it and has no time limit."""
+    head = _admin(repo, ws) / "HEAD"
+    head.unlink()
+    os.mkfifo(head)
+    with pytest.raises(RepoError, match="named pipe"):
+        worktree.create(repo, sandbox_id="src-00000002")
+    assert not (config.WORKTREES / "src-00000002").exists()
+
+
+def test_only_making_a_worktree_has_no_time_limit(repo, monkeypatch):
+    seen = []
+    real = subprocess.run
+    monkeypatch.setattr(subprocess, "run",
+                        lambda args, **kw: seen.append((args, kw.get("timeout"))) or real(args, **kw))
+    worktree.create(repo, sandbox_id="src-00000002")
+    assert {"worktree" in args for args, limit in seen if limit is None and "-c" in args} == {True}
+    assert {limit for args, limit in seen if "rev-parse" in args} == {hostgit.TIMEOUT}
+
+
 def test_every_call_names_the_directories(repo, ws, monkeypatch):
     """And writes nothing the caller did not ask for, such as a refreshed index."""
     seen = []
-    monkeypatch.setattr(hostgit, "git", lambda *args, **env: seen.append(env)
+    monkeypatch.setattr(hostgit, "git", lambda *args, limited=True, **env: seen.append(env)
                         or subprocess.CompletedProcess(args, 0, "", ""))
     git_dir = repo / ".git"
     worktree.has_commits(repo)
-    assert seen[-1] == {"GIT_DIR": git_dir, "GIT_COMMON_DIR": git_dir, "GIT_WORK_TREE": repo}
+    assert seen[-1] == {"GIT_DIR": git_dir, "GIT_COMMON_DIR": git_dir, "GIT_WORK_TREE": repo,
+                        "GIT_CONFIG_COUNT": 0}
     worktree.has_uncommitted_work(ws)
     assert seen[-1] == {"GIT_DIR": _admin(repo, ws), "GIT_COMMON_DIR": git_dir,
                         "GIT_WORK_TREE": ws.path, "GIT_OPTIONAL_LOCKS": "0",
@@ -680,6 +917,13 @@ def test_a_git_that_cannot_turn_filters_off_is_refused(repo, ws, tmp_path, monke
     monkeypatch.setenv("PATH", f"{old.parent}{os.pathsep}{os.environ['PATH']}")
     assert cli.main(["rm", ws.sandbox_id]) == 1
     assert "git 2.31 or later" in capfd.readouterr().err
+    assert ws.path.exists()
+
+
+def test_no_git_at_all_is_an_ordinary_error(repo, ws, monkeypatch, capfd):
+    monkeypatch.setenv("PATH", "/nonexistent")
+    assert cli.main(["rm", ws.sandbox_id]) == 1
+    assert "git was not found" in capfd.readouterr().err
     assert ws.path.exists()
 
 

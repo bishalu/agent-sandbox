@@ -211,8 +211,13 @@ class LocalDockerBackend(SandboxBackend):
         # Admission: decided here, after image, home and mounts are
         # ready, so the window between the decision and the container's
         # existence is this function's own. None when admission is off.
-        admitted = admission.acquire(spec, force=self.force_admission, wait=self.wait,
-                                     quiet=not spec.stream_output)
+        try:
+            admitted = admission.acquire(spec, force=self.force_admission, wait=self.wait,
+                                         quiet=not spec.stream_output)
+        except BaseException:           # Ctrl-C while it waits, for one
+            if rec:
+                rec.fail().save()       # or this live process would count as a launch
+            raise
 
         timeout = spec.resources.timeout
         timer = None

@@ -95,3 +95,42 @@ def write_beneath(root, rel, source, mode, folder_mode=0o777):
         raise Refused(f"{pathlib.Path(root, rel)} is not a plain file") from e
     finally:
         os.close(folder)
+
+
+def unlock_folders(top):
+    """Let the owner list and empty `top` and every folder beneath it, as far as
+    possible, and follow no link. `top`'s own parent must be one the agent
+    cannot replace."""
+    top = pathlib.Path(top)
+    parent = os.open(top.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        _unlock_folder(top.name, parent)
+    finally:
+        os.close(parent)
+
+
+def _unlock_folder(name, parent):
+    flags = os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        if hasattr(os, "O_PATH"):
+            # Linux cannot change a mode without following a link, but it can
+            # open a folder that it may not read.
+            fd = os.open(name, os.O_PATH | flags, dir_fd=parent)
+            try:
+                os.chmod(f"/proc/self/fd/{fd}", 0o700)
+            finally:
+                os.close(fd)
+        else:
+            os.chmod(name, 0o700, dir_fd=parent, follow_symlinks=False)
+        fd = os.open(name, os.O_RDONLY | flags, dir_fd=parent)
+    except OSError:
+        return
+    try:
+        with os.scandir(fd) as found:
+            inside = [entry.name for entry in found if entry.is_dir(follow_symlinks=False)]
+        for child in inside:
+            _unlock_folder(child, fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)

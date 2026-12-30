@@ -115,7 +115,8 @@ agent-sandbox rm <id>
 deletes it anyway. `clean` keeps such sandboxes, and even `clean --force` keeps one that is in use. Files that git ignores
 do not count as work, so they are deleted without a warning. Files marked `skip-worktree` or `assume-unchanged` do count.
 A copied folder has no history to compare with, so it always needs `--force`.
-If a sandbox leaves commits that no branch holds, such as amended ones, `rm` prints their ids.
+If a sandbox leaves commits that no branch holds, such as amended ones, `rm` prints their ids. If `clean` cannot check a
+sandbox, it keeps it, says why, goes on with the others and exits with 1.
 
 Useful flags for a run:
 
@@ -178,6 +179,7 @@ not need it. CI runs both.
 | Memory, CPU and process limits are enforced, except with `--experimental-gvisor` | real: [test_container.py](tests/integration/test_container.py) |
 | A Docker daemon that runs as root is refused | [test_hardening.py](tests/test_hardening.py) |
 | The tool's own git commands do not run code an agent left in the worktree or in `.git` | real: [test_container.py](tests/integration/test_container.py), [test_hostgit.py](tests/test_hostgit.py) |
+| They do not follow links an agent left in `.git`, or read another repository because of it, unless another agent changes something at that moment | real: [test_container.py](tests/integration/test_container.py), [test_hostgit.py](tests/test_hostgit.py) |
 | Seeded files and plugin settings are not written through links an agent left | [test_worktree_seed.py](tests/test_worktree_seed.py), [test_plugins.py](tests/test_plugins.py) |
 | An API key or GitHub token does not appear in the process list, the run record or the tool's output | real: [test_container.py](tests/integration/test_container.py), [test_credentials.py](tests/test_credentials.py) |
 | `rm`, `clean` and `--rm` keep unsaved work and sandboxes in use | [test_removal.py](tests/test_removal.py) |
@@ -192,9 +194,13 @@ not need it. CI runs both.
 - **Git in your main checkout, until the tool has checked it.** The worktree shares the repository's `.git`, and an agent
   can add something there that makes your own git run commands, such as a rebase you did not start. When a run ends, and
   before each of its own git commands, the tool names anything new there and stops until you have looked. It cannot protect
-  git that you run before that, such as while the agent is still working or after the tool itself was killed. If you start
-  a merge or rebase yourself during a run, it is named too: finish it first. An agent can also leave links among the
-  branches in `.git` that git writes through. The tool looks for those only before it makes or deletes a branch.
+  git that you run before that, such as while the agent is still working or after the tool itself was killed. A merge or
+  rebase you have started during a run and not finished is named too: finish it first. Finished work is not. Links that an
+  agent left anywhere in `.git`, and other repositories it made git read from, are named in the same way.
+- **Several agents in one repository.** The tool checks `.git` just before each git command. An agent still running in
+  another sandbox of the same repository could change something right after that check, and so make the tool's git read or
+  change files elsewhere. If you do not trust the agents, make and remove sandboxes while none of them runs.
+- **Links of your own in `.git`.** The tool refuses such a repository. Put the real file or folder there.
 - **Settings you change while an agent runs.** `git config`, `git remote add` and `git push -u` replace `.git/config`, and
   the new file may not be protected. Change settings when no sandbox of the repository is running.
 - **History.** Branches, tags and commits in the shared `.git` are writable, because committing needs that. An agent can

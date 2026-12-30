@@ -157,7 +157,7 @@ def create(target, sandbox_id=None, direct=False):
         sid = sandbox_id or new_sandbox_id(root)
         dest = config.WORKTREES / sid
         branch = f"agent-sandbox/{sid}"
-        hostgit.refuse_links(root)
+        hostgit.refuse_pipes(root)
         dest.parent.mkdir(parents=True, exist_ok=True)
         filters = hostgit.filters(root)
         if filters:
@@ -174,7 +174,7 @@ def create(target, sandbox_id=None, direct=False):
         p = hostgit.run(root, "-c", "worktree.useRelativePaths=false",
                         "-c", "core.sparseCheckout=false",
                         "worktree", "add", "-b", branch, dest, "HEAD",
-                        **hostgit.filters_off(filters))
+                        limited=False)          # a large checkout takes as long as it takes
         if p.returncode != 0:
             raise WorktreeError(
                 f"git worktree add failed for {root}\n{p.stderr.strip()}",
@@ -513,10 +513,19 @@ def _on_no_other_branch(ws, tips):
 def _name_commits_left_behind(ws):
     """Print the commits the worktree has had checked out and no branch holds,
     since removal deletes the log that names them. Not a reason to refuse:
-    amending and rebasing leave the same traces."""
-    p = hostgit.run(ws.repo, "rev-list", "--walk-reflogs",
-                    f"worktrees/{ws.path.name}/HEAD", "--")
-    left = _on_no_other_branch(ws, sorted(set(p.stdout.split())))
+    amending and rebasing leave the same traces. Nor is failing to name them."""
+    try:
+        try:
+            safefs.open_beneath(_admin_dir(ws), "logs/HEAD").close()
+        except FileNotFoundError:
+            pass                    # no log, or git keeps it elsewhere (reftable)
+        p = hostgit.run(ws.repo, "rev-list", "--walk-reflogs",
+                        f"worktrees/{ws.path.name}/HEAD", "--")
+        left = _on_no_other_branch(ws, sorted(set(p.stdout.split())))
+    except (OSError, RepoError) as e:
+        print(f"agent-sandbox: warning: commits that {ws.sandbox_id} leaves on no branch could "
+              f"not be named: {e}", file=sys.stderr)
+        return
     if left:
         print(f"agent-sandbox: {ws.sandbox_id} leaves {len(left)} commit(s) that no other branch "
               f"holds: {_some(left, 20)}\n"
@@ -634,13 +643,15 @@ def _remove(ws, rec, run_dir, force, check_use, alone):
         print(f"agent-sandbox: warning: {sandbox_id} was made from another sandbox's workspace, "
               f"where git is not run, so its branch {ws.branch} stays in the repository",
               file=sys.stderr)
+    elif gitdir.common_dir(repo) is None:
+        _delete(path)
+        print(f"agent-sandbox: warning: git cannot use {repo}, so whatever it still holds of "
+              f"{sandbox_id} stays there, such as the branch {ws.branch}", file=sys.stderr)
     else:
-        hostgit.refuse_links(repo)
         _name_commits_left_behind(ws)
         if path.exists():
             _repair_pointers(ws)
-        # The folder goes first: then git has none of the agent's files to read,
-        # and drops its record of the worktree even when that is damaged.
+        # The folders go first: then git has none of the agent's files to read.
         _delete(path)
         _forget_worktree(ws)
     _delete(run_dir)
@@ -649,22 +660,29 @@ def _remove(ws, rec, run_dir, force, check_use, alone):
 def _delete(path):
     if path.exists():
         shutil.rmtree(path, ignore_errors=True)
+    if path.exists():                   # some tools make their folders read-only
+        safefs.unlock_folders(path)
+        shutil.rmtree(path, ignore_errors=True)
     if path.exists():
         raise WorktreeError(f"could not delete all of {path}",
                             "See who owns what is left, then run the command again.")
 
 
 def _forget_worktree(ws):
-    """Delete git's record of this worktree, locked or not, and the sandbox
-    branch. No other worktree is pruned: one may be on a disk not plugged in."""
-    # Each may be gone already, which is no failure.
-    p = hostgit.run(ws.repo, "worktree", "remove", "--force", "--force", ws.path)
-    if p.returncode != 0 and _admin_dir(ws).exists():
-        raise WorktreeError(f"git kept its record of {ws.path}: {p.stderr.strip()}",
-                            "Fix what git reports, then run the command again.")
+    """Delete git's record of this worktree, locked, damaged or not, and the
+    sandbox branch. No other worktree is pruned: one may be on a disk not
+    plugged in. Not `git worktree remove`, which first reads what the agent
+    left in the record."""
+    admin = _admin_dir(ws)
+    _delete(admin)
+    try:
+        admin.parent.rmdir()            # as git does after the last one
+    except OSError:
+        pass
     if ws.branch:
         p = hostgit.run(ws.repo, "branch", "-D", ws.branch)
         left = hostgit.run(ws.repo, "for-each-ref", f"refs/heads/{ws.branch}")
+        # It may be gone already, which is no failure.
         if p.returncode != 0 and (left.stdout or left.stderr):
             raise WorktreeError(f"the branch {ws.branch} was not deleted: {p.stderr.strip()}",
                                 "Fix what git reports, then run the command again.")

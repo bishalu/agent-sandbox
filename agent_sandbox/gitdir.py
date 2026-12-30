@@ -137,7 +137,7 @@ def git_mounts(workspace, common):
     ws_path = pathlib.Path(workspace.path).resolve()
     admin = require_admin_dir(workspace, common)
     present = hostgit.entries(common)
-    links = [str(common / name) for name, link in sorted(present.items()) if link]
+    links = [str(common / name) for name, kind in sorted(present.items()) if kind == "link"]
     if links:
         # The mount would land on what the link points to, and leave the link
         # itself for the agent to replace.
@@ -147,7 +147,7 @@ def git_mounts(workspace, common):
             "and set core.hooksPath instead.",
         )
     protected = {*RO_FILES, *RO_DIRS}
-    others = sorted(name for name in present.keys() - protected if not hostgit.shared(name)
+    others = sorted(name for name in present.keys() - protected if name not in hostgit.SHARED
                     and not name.endswith(".lock"))     # the user's git is at work just now
     hostgit.note_entries(sid, common, present.keys() | protected)
 

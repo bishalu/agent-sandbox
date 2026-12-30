@@ -96,7 +96,7 @@ def test_everyday_git_works_with_the_pointers_read_only(host):
         test ! -s gc.log
         rm gc.log
         git worktree prune
-        git fsck --strict
+        git fsck --strict --lost-found
         git status --porcelain""")
     assert result["exit_code"] == 0, out
     subjects = host.git("log", "--format=%s", result["branch"]).split()
@@ -116,6 +116,23 @@ def test_what_the_agent_adds_to_the_shared_git_directory_is_named(host):
     (git / "rebase-merge").rmdir()
     p = host.tool("clean", "--older-than", "0")
     assert p.returncode == 0 and "removed" in p.stdout, p.stderr
+
+
+def test_what_would_lead_git_elsewhere_is_named_and_read_only_folders_are_removed(host):
+    git = host.repo / ".git"
+    flags = ("--image", host.image, "--cpus", "1", "--memory", "512m", "--timeout", "2m")
+    p = host.tool("run", str(host.repo), "--new", *flags, "--", "bash", "-c", f"""
+        ln -s /nowhere "{git}/refs/heads/elsewhere"
+        mkdir -p /workspace/cache/deep && touch /workspace/cache/deep/f
+        chmod 0 /workspace/cache/deep && chmod 555 /workspace/cache""")
+    link = git / "refs" / "heads" / "elsewhere"
+    assert p.returncode == 1 and repr(str(link)) in p.stderr, p.stderr
+    p = host.tool("run", str(host.repo), "--new", *flags, "--", "true")
+    assert p.returncode == 1 and repr(str(link)) in p.stderr, p.stderr
+    link.unlink()
+    (sandbox,) = (host.home / "agent-sandbox" / "worktrees").iterdir()
+    p = host.tool("rm", sandbox.name, "--force")
+    assert p.returncode == 0 and not sandbox.exists(), p.stderr
 
 
 def test_nothing_the_agent_plants_runs_when_the_host_cleans_up(host):

@@ -9,7 +9,7 @@ import datetime
 import shutil
 
 from . import config, state, worktree
-from .errors import RepoError, WorktreeError
+from .errors import WorktreeError
 from .metadata import RunRecord
 
 
@@ -32,7 +32,8 @@ def age_days(rec):
 
 def survey(older_than_days=14, containers=None, pid_alive=None):
     """Classify sandboxes into removable / protected / active without deleting
-    anything. Protected ones hold work, active ones are in use.
+    anything. Protected ones hold work, active ones are in use, and failed ones
+    could not be checked, which stops none of the others.
 
     `status` is the derived top-level status and `state` the derived sandbox
     state (state.derive_record), not what run.json happens to say: a record
@@ -46,7 +47,7 @@ def survey(older_than_days=14, containers=None, pid_alive=None):
     def container_exists(name):
         return names is None or name in names
 
-    removable, protected, active, young = [], [], [], []
+    removable, protected, active, young, failed = [], [], [], [], []
     for rec in RunRecord.all():
         sid = rec.sandbox_id
         path = rec.data.get("workspace")
@@ -66,14 +67,22 @@ def survey(older_than_days=14, containers=None, pid_alive=None):
             info["reason"] = f"in use ({in_use})"
             active.append(info)
             continue
-        reasons = worktree.unsaved_work(worktree.recorded(sid, rec))
+        try:
+            reasons = worktree.unsaved_work(worktree.recorded(sid, rec))
+        except Exception as e:
+            failed.append(_failed(info, e))
+            continue
         if reasons:
             info["reason"] = " and ".join(reasons)
             protected.append(info)
         else:
             removable.append(info)
     return {"removable": removable, "protected": protected, "active": active,
-            "young": young}
+            "young": young, "failed": failed}
+
+
+def _failed(info, e):
+    return {**info, "reason": str(e) or type(e).__name__, "remedy": getattr(e, "remedy", None)}
 
 
 def clean(older_than_days=14, force=False, dry_run=False):
@@ -96,12 +105,11 @@ def clean(older_than_days=14, force=False, dry_run=False):
                 removed.append(t["id"])
             except WorktreeError as e:     # it changed since the survey
                 protected.append({**t, "reason": e.message})
-            except RepoError:
-                raise                      # a planted git file: the user must see its name
-            except Exception:
-                pass
+            except Exception as e:
+                s["failed"].append(_failed(t, e))
     return {"removed": removed, "candidates": targets,
-            "protected": protected, "active": s["active"], "young": s["young"]}
+            "protected": protected, "active": s["active"], "young": s["young"],
+            "failed": s["failed"]}
 
 
 def docker_usage():

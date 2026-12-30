@@ -8,13 +8,15 @@ Docker is a stand-in that answers `docker ps`, or does not.
 
 import json
 import os
+import shutil
 import subprocess
 
 import pytest
 
-from agent_sandbox import cleanup, cli, config, image, state, worktree
+from agent_sandbox import cleanup, cli, config, hostgit, image, locks, state, worktree
 from agent_sandbox.metadata import RunRecord
-from test_hostgit import _admin, _git, launched, repo, user, ws  # noqa: F401  (fixtures)
+from test_hostgit import (  # noqa: F401  (fixtures)
+    _admin, _break_head, _empty_git, _git, _lose_refs, _record, launched, repo, user, ws)
 
 SID = "src-00000001"
 CONTAINER = f"agent-sandbox-{SID}-100-42"
@@ -175,18 +177,83 @@ def test_a_branch_git_will_not_delete_is_reported_and_the_record_kept(repo, ws, 
     assert RunRecord.load(SID) is None and not _git(repo, "branch", "--list", ws.branch)
 
 
-def test_a_folder_that_cannot_be_deleted_is_reported(repo, ws, docker, capfd):
-    stuck = ws.path / "stuck"
-    stuck.mkdir()
-    (stuck / "f").write_text("x\n")
-    stuck.chmod(0o555)
-    try:
+def test_a_folder_that_cannot_be_deleted_is_reported(repo, ws, docker, capfd, monkeypatch):
+    with monkeypatch.context() as m:
+        m.setattr(shutil, "rmtree", lambda path, **kw: None)
         assert cli.main([*RM, "--force"]) == 1
-        assert "could not delete" in capfd.readouterr().err
-        assert RunRecord.load(SID)
-    finally:
-        stuck.chmod(0o755)
+    assert "could not delete" in capfd.readouterr().err
+    assert RunRecord.load(SID)
     assert cli.main([*RM, "--force"]) == 0
+
+
+@pytest.mark.parametrize("mode", [0o555, 0o000], ids=oct)
+def test_folders_without_write_permission_are_removed(repo, ws, docker, tmp_path, mode):
+    """Go's module cache makes such folders, for example. No link is followed."""
+    outside = tmp_path / "outside"
+    outside.mkdir(mode=0o500)
+    (repo / ".git" / "info" / "exclude").write_text("cache\n")
+    deep = ws.path / "cache" / "deep"
+    deep.mkdir(parents=True)
+    (deep / "f").write_text("x\n")
+    (deep / "link").symlink_to(outside)
+    deep.chmod(mode)
+    deep.parent.chmod(0o555)
+    assert cli.main(RM) == 0
+    assert not ws.path.exists() and RunRecord.load(SID) is None
+    assert outside.stat().st_mode & 0o777 == 0o500
+
+
+# ---------------------------------------------------------------- a source git cannot use
+def _lose_git(repo):
+    shutil.rmtree(repo / ".git")
+
+
+@pytest.mark.parametrize("damage", [_lose_git, _empty_git, _break_head, _lose_refs])
+def test_a_sandbox_whose_source_is_no_repository_can_be_removed_by_force(
+        repo, ws, docker, capfd, damage):
+    damage(repo)
+    assert cli.main(RM) == 1
+    assert ws.path.exists()
+    capfd.readouterr()
+    assert cli.main([*RM, "--force"]) == 0
+    assert f"git cannot use {repo}" in capfd.readouterr().err
+    assert not ws.path.exists() and not (config.RUNS / SID).exists()
+
+
+# ---------------------------------------------------------------- git waits
+@pytest.fixture
+def pipe(repo, ws, monkeypatch):
+    """Makes a named pipe, on which git waits, in the worktree or its state."""
+    monkeypatch.setattr(hostgit, "TIMEOUT", 2)
+
+    def make(where):
+        path = {"ignore": ws.path / ".gitignore", "log": _admin(repo, ws) / "logs" / "HEAD",
+                "head": _admin(repo, ws) / "HEAD"}[where]
+        path.unlink(missing_ok=True)
+        os.mkfifo(path)
+    return make
+
+
+@pytest.mark.parametrize("where", ["ignore", "head"])
+@pytest.mark.parametrize("command", [RM, CLEAN], ids=" ".join)
+def test_no_answer_from_git_keeps_the_sandbox(repo, ws, docker, capfd, pipe, where, command):
+    pipe(where)
+    assert cli.main(command) == 1
+    assert "did not finish" in capfd.readouterr().err
+    assert ws.path.exists() and RunRecord.load(SID)
+    assert (repo / ".git" / "refs" / "heads" / ws.branch).exists()
+
+
+@pytest.mark.parametrize("where", ["ignore", "log", "head"])
+def test_forced_removal_does_not_wait_for_ever(repo, ws, docker, capfd, pipe, where):
+    pipe(where)
+    assert cli.main([*RM, "--force"]) == 0
+    err = capfd.readouterr().err
+    assert ("could not be named" in err) == (where != "ignore")
+    # The log is known to be a pipe without asking git, which would take minutes.
+    assert ("did not finish" in err) == (where == "head")
+    assert not ws.path.exists() and not _admin(repo, ws).exists()
+    assert not _git(repo, "branch", "--list", ws.branch)
 
 
 @pytest.mark.parametrize("flags", [[], ["--force"]], ids=["rm", "rm --force"])
@@ -227,6 +294,22 @@ def test_changes_set_aside_by_a_stopped_rebase_are_work(repo, ws, docker, capfd,
     assert cli.main(RM) == 1
     assert "--autostash" in capfd.readouterr().err
     assert ws.path.exists()
+
+
+def test_changes_set_aside_by_a_stopped_merge_are_work(repo, ws, docker, capfd):
+    (repo / "clash").write_text("main\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "clash")
+    _commit(ws, "clash")
+    _git(repo, "branch", "keep", ws.branch)      # the commit alone is safe to drop
+    (ws.path / "tracked").write_text("not committed\n")
+    with pytest.raises(subprocess.CalledProcessError):
+        _git(ws.path, "merge", "--autostash", "main")
+    _git(ws.path, "checkout", "-q", "-f", "HEAD", "--", ".")
+    assert (_admin(repo, ws) / "MERGE_AUTOSTASH").exists()
+    assert not worktree.has_uncommitted_work(ws)
+    assert cli.main(RM) == 1
+    assert "--autostash" in capfd.readouterr().err
 
 
 def test_forced_removal_discards_commits(repo, ws, docker):
@@ -342,7 +425,55 @@ def test_a_missing_docker_program_is_docker_not_answering(monkeypatch):
     assert state.containers() is None
 
 
+# ---------------------------------------------------------------- one that cannot be checked
+@pytest.mark.parametrize("flags", [[], ["--force"], ["--json"], ["--dry-run"]], ids=" ".join)
+def test_an_alarm_in_one_repository_does_not_stop_clean_for_others(
+        user, repo, ws, docker, capfd, flags):
+    second = user / "zoo"                       # surveyed after the first
+    second.mkdir()
+    _git(second, "init", "-q")
+    _git(second, "commit", "-q", "--allow-empty", "-m", "init")
+    other = _record(worktree.create(second, sandbox_id="zoo-00000001"))
+    planted = repo / ".git" / "commondir"
+    planted.write_text("x\n")
+    assert cli.main([*CLEAN, *flags]) == 1
+    out, err = capfd.readouterr()
+    assert f"kept {SID}" in err and str(planted) in err and "→" in err
+    assert ws.path.exists() and RunRecord.load(SID)
+    assert other.path.exists() == ("--dry-run" in flags)
+    if "--json" in flags:
+        done = json.loads(out)["sandboxes"]
+        assert done["removed"] == [other.sandbox_id]
+        assert [f["id"] for f in done["failed"]] == [SID]
+    else:
+        assert f"{'would remove' if '--dry-run' in flags else 'removed'} {other.sandbox_id}" in out
+
+
+def test_clean_reports_a_removal_that_fails(repo, ws, docker, capfd, monkeypatch):
+    def remove(*args, **kw):
+        raise OSError("disk trouble")
+
+    monkeypatch.setattr(worktree, "remove", remove)
+    assert cli.main(CLEAN) == 1
+    assert f"kept {SID}: disk trouble" in capfd.readouterr().err
+
+
 # ---------------------------------------------------------------- between looking and removing
+def test_the_record_is_read_once_nothing_else_can_write_it(
+        repo, ws, docker, monkeypatch):
+    """A start that has just let go of the lock may have added to it."""
+    docker.up = None
+    real = locks.FileFlock.acquire
+
+    def acquire(self, *args, **kw):
+        _entry("running")
+        return real(self, *args, **kw)
+
+    monkeypatch.setattr(locks.FileFlock, "acquire", acquire)
+    assert cli.main(RM) == 1
+    assert ws.path.exists()
+
+
 @pytest.mark.parametrize("change", ["commit", "start"])
 def test_clean_checks_again_before_each_removal(repo, ws, docker, capfd, monkeypatch, change):
     real = worktree.remove

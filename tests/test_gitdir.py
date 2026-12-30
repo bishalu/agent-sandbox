@@ -64,9 +64,11 @@ def test_everything_git_in_a_worktree_does_not_write_is_read_only(repo, ws):
     for name in ("rebase-merge", "sequencer", "some-tool"):
         (git / name).mkdir()
     (git / "BISECT_LOG").write_text("")
+    (git / "index.lock").write_text("")         # gone in a moment, so it cannot be mounted
     mounted, _ = gitdir.git_mounts(ws, git)
     read_only = {m.host.name for m in mounted if m.read_only and m.host.parent == git}
-    assert {p.name for p in git.iterdir()} - read_only == {"objects", "refs", "logs"}
+    assert {p.name for p in git.iterdir()} - read_only == {
+        "objects", "refs", "logs", "index.lock"}
 
 
 @pytest.mark.parametrize("name", ["hooks", "config", "info", "description", "objects"])
