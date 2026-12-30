@@ -11,7 +11,7 @@ It is built for Claude Code. The image also has Pi, another coding agent, and an
 **It protects** your home directory, SSH keys and checked-out files from the agent, and it limits the memory, CPU and
 processes the agent can use.
 
-**It does not protect** the repository's history, anything you give the agent (including your Claude login), or git
+**It does not protect** the repository's history, anything you give the agent (including your Claude login), or
 commands you run yourself inside a sandbox's worktree. The network is open. A container is not a virtual machine.
 [Limits](#limits) has the full list. Read it before you run an agent, or a repository, that you do not trust.
 
@@ -20,7 +20,7 @@ commands you run yourself inside a sandbox's worktree. The network is open. A co
 - Linux, or Windows with WSL2. macOS is not supported.
 - Docker in [rootless mode](https://docs.docker.com/engine/security/rootless/). A daemon that runs as root is refused.
 - cgroup v2 and systemd, which rootless Docker needs to enforce the limits.
-- git, with your name and email set.
+- git 2.31 or later, with your name and email set.
 - [uv](https://docs.astral.sh/uv/) to install, and Python 3.10 or later.
 - A Claude Code login on this machine, or `ANTHROPIC_API_KEY`, if you want to run Claude Code.
 
@@ -59,8 +59,7 @@ agent-sandbox build
 agent-sandbox doctor
 ```
 
-`doctor` starts test containers and says what to do about each problem it finds. Its `memlog` check fails until you run
-`agent-sandbox memlog install`. That log is needed only if you turn on the optional admission check, so you can ignore it.
+`doctor` starts test containers and says what to do about each problem it finds.
 
 On WSL2:
 
@@ -80,6 +79,9 @@ agent-sandbox . -- claude
 This makes a worktree in `~/agent-sandbox/worktrees/<id>/` on a new branch, `agent-sandbox/<id>`, and starts Claude Code
 in it. Before the container starts, the tool prints every host path it mounts and names every credential it passes. Claude
 Code's permission prompts are off inside the sandbox, so it does not stop to ask.
+
+A command started from a terminal gets that terminal, and its output is not saved. If its input or output is piped, or you
+pass `--json`, it gets no input, and its output is saved in `~/agent-sandbox/runs/<id>/`.
 
 Later runs use the same sandbox. `agent-sandbox . -- claude --resume` continues the conversation. A folder that is not a
 git repository is copied instead of getting a worktree.
@@ -110,7 +112,8 @@ agent-sandbox rm <id>
 
 `rm` refuses if the sandbox is in use, has uncommitted changes, or has commits that no other branch holds. `rm --force`
 deletes it anyway. `clean` keeps such sandboxes, and even `clean --force` keeps one that is in use. Files that git ignores
-do not count as work, so they are deleted without a warning.
+do not count as work, so they are deleted without a warning. Files marked `skip-worktree` or `assume-unchanged` do count.
+If a sandbox leaves commits that no branch holds, such as amended ones, `rm` prints their ids.
 
 Useful flags for a run:
 
@@ -138,6 +141,9 @@ for lists and maps:
 }
 ```
 
+If the file has a syntax error, an unknown setting or a bad value, a run stops with an error. It does not fall back to the
+defaults.
+
 | Setting | Default | Meaning |
 |---|---|---|
 | `cpus` | 8, or all of them on a smaller machine | CPU limit. Docker refuses more than the machine has |
@@ -164,7 +170,7 @@ for Docker, or do not need it.
 |---|---|
 | Your home directory, SSH keys and the Docker socket are not mounted | real: [test_container.py](tests/integration/test_container.py), [test_hardening.py](tests/test_hardening.py) |
 | Your checked-out files are not mounted. The worktree and the repository's `.git` are | [test_hardening.py](tests/test_hardening.py) |
-| The repository's git settings and hooks are read-only in the container | real: [test_container.py](tests/integration/test_container.py), [test_gitdir.py](tests/test_gitdir.py) |
+| Everything in the repository's `.git` that commits do not need, settings and hooks included, is read-only in the container | real: [test_container.py](tests/integration/test_container.py), [test_gitdir.py](tests/test_gitdir.py) |
 | The container has six Linux capabilities, the ones `apt` needs, and cannot gain more | real: [test_container.py](tests/integration/test_container.py) |
 | Memory, CPU and process limits are enforced, except with `--experimental-gvisor` | real: [test_container.py](tests/integration/test_container.py) |
 | A Docker daemon that runs as root is refused | [test_hardening.py](tests/test_hardening.py) |
@@ -178,13 +184,20 @@ for Docker, or do not need it.
 
 - **Git inside a sandbox's worktree.** Git that you or your editor run there can run code the agent left. Review from
   the main checkout, and do not open the worktree in an editor that runs git.
+- **Builds, tests and scripts in a sandbox's worktree.** Do not run them there on your own machine. They can run code the
+  agent wrote, with your rights. Run them in the sandbox: `agent-sandbox enter <id> -- <command>`.
 - **Git in your main checkout, until the tool has checked it.** The worktree shares the repository's `.git`, and an agent
-  can add a file there that sends your own git to other settings. The tool looks for it when a run ends and before each of
-  its own git commands, then stops and names the file. It cannot protect git that you run before that, such as while the
-  agent is still working or after the tool itself was killed. An agent can also leave links in `.git` that git writes
-  through. The tool looks for those only before it makes or deletes a branch.
+  can add something there that makes your own git run commands, such as a rebase you did not start. When a run ends, and
+  before each of its own git commands, the tool names anything new there and stops until you have looked. It cannot protect
+  git that you run before that, such as while the agent is still working or after the tool itself was killed. If you start
+  a merge or rebase yourself during a run, it is named too: finish it first. An agent can also leave links among the
+  branches in `.git` that git writes through. The tool looks for those only before it makes or deletes a branch.
+- **Settings you change while an agent runs.** `git config`, `git remote add` and `git push -u` replace `.git/config`, and
+  the new file may not be protected. Change settings when no sandbox of the repository is running.
 - **History.** Branches, tags and commits in the shared `.git` are writable, because committing needs that. An agent can
   delete or rewrite them.
+- **git-lfs, git-crypt and other filters** do not run for a sandbox's files. A git-lfs file is a small pointer until you
+  fetch it inside the sandbox, and a git-crypt file stays encrypted.
 - **`--direct`.** The agent changes your live checkout, and nothing in its `.git` is read-only. The container and its
   limits still apply.
 - **Credentials and data.** The agent can read your Claude login, the files in the worktree, the repository's whole
@@ -195,6 +208,8 @@ for Docker, or do not need it.
 - **Package caches.** All sandboxes share one set of npm, pnpm, pip and uv caches, so one agent could leave a bad package
   for another. They are separate from your own caches.
 - **Disk.** Nothing limits how much disk space a container uses.
+- **Timeout.** The `agent-sandbox` process that started the container enforces it. If that process is killed, the container
+  can keep running with no time limit. `agent-sandbox status` then shows it as `orphaned`, with its name for `docker stop`.
 - **The kernel.** A container shares it with your machine. A process that escaped the container would have your user's
   rights, not root's.
 - **The code itself.** Merged code was written by the agent. Read it before you run it.

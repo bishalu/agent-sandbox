@@ -121,6 +121,7 @@ def test_build_command_tags_only_the_tools_own_image(state, monkeypatch):
     """A configured custom image does not redirect `build` onto its tag."""
     calls = []
     monkeypatch.setenv("AGENT_SANDBOX_IMAGE", CUSTOM)
+    monkeypatch.setattr(cli.LocalDockerBackend, "preflight", lambda self: True)
     monkeypatch.setattr(image, "refuse_build_while_running", lambda *a, **k: [])
     monkeypatch.setattr(image.subprocess, "run", lambda args, **k: calls.append(args)
                         or subprocess.CompletedProcess(args, 0, "", ""))

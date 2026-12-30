@@ -4,9 +4,13 @@ Every path the tool uses is resolved here so nothing else hardcodes a
 location. Config precedence is deliberately explicit and testable.
 """
 
+import difflib
 import json
+import math
 import os
 import pathlib
+
+from .errors import SandboxError
 
 # Files shipped with the code: the image build context and the templates.
 PACKAGE = pathlib.Path(__file__).resolve().parent
@@ -36,6 +40,9 @@ LABEL_ID = "agent-sandbox.id"
 # inherited environment (WSL interop PATH, stray DOCKER_HOST) cannot leak in.
 UID = os.getuid()
 DEFAULT_DOCKER_HOST = f"unix:///run/user/{UID}/docker.sock"
+
+# "restricted" is reserved: a start with it is refused, never given a full network.
+NETWORKS = ("full", "none", "restricted")
 
 DEFAULTS = {
     "mode": "safe",
@@ -86,6 +93,8 @@ DEFAULTS = {
     # /proc/version names Microsoft (WSL), else /.
     "admission_disk_floor_gb": 20,
     "admission_disk_path": None,
+    # The Windows path of the WSL disk file, for `doctor`. None means look for it.
+    "admission_vhdx_path": None,
     # Swap allowance per container; None means "equal to memory", so a
     # container cannot spill into the VM's swap.
     "memory_swap": None,
@@ -123,16 +132,29 @@ def ensure_dirs():
         d.mkdir(parents=True, exist_ok=True)
 
 
+def read_config():
+    """The settings file as it is, or {} if there is none. A file that cannot
+    be read is an error, so that nothing replaces it or runs without it."""
+    if not os.path.lexists(CONFIG_FILE):
+        return {}
+    try:
+        data = json.loads(CONFIG_FILE.read_text())
+    except (ValueError, OSError) as e:
+        raise SandboxError(f"cannot read the settings in {CONFIG_FILE}: {e}",
+                           "Correct the file, or move it away to use the defaults.")
+    if not isinstance(data, dict):
+        raise SandboxError(f"the settings in {CONFIG_FILE} are not a JSON object",
+                           'Example: {"memory": "8g"}')
+    return data
+
+
 def load_config():
-    """Persistent user config. Missing or corrupt file falls back to defaults."""
-    if CONFIG_FILE.exists():
-        try:
-            data = json.loads(CONFIG_FILE.read_text())
-            if isinstance(data, dict):
-                return data
-        except (ValueError, OSError):
-            pass
-    return {}
+    """The user's settings, checked. A mistake is an error and never falls back
+    to a default: the mistake may be in a setting that protects the user."""
+    data = read_config()
+    for key, value in data.items():
+        check(key, value, f"in {CONFIG_FILE}")
+    return data
 
 
 def save_config(data):
@@ -144,15 +166,16 @@ def save_config(data):
 
 def resolve_source(key, flag_value=None, config=None):
     """(value, tier) with tier one of flag, env, config, default: the same
-    ladder as `resolve`, keeping the tier so R4 can say where a number came from."""
+    ladder as `resolve`, keeping the tier so admission can say where a number
+    came from. A bad value is an error in every tier."""
     if flag_value is not None:
-        return flag_value, "flag"
+        return check(key, flag_value, "given for this run"), "flag"
     env_name = _ENV.get(key)
     if env_name and os.environ.get(env_name):
-        return os.environ[env_name], "env"
+        return check(key, os.environ[env_name], f"in {env_name}"), "env"
     cfg = load_config() if config is None else config
     if key in cfg and cfg[key] is not None:
-        return cfg[key], "config"
+        return check(key, cfg[key], f"in {CONFIG_FILE}"), "config"
     return DEFAULTS.get(key), "default"
 
 
@@ -228,6 +251,90 @@ def as_bool(value):
     if text in _FALSE:
         return False
     raise ValueError(f"not a boolean: {value!r}")
+
+
+# ---------------------------------------------------------------- what a setting accepts
+def _is_number(value):
+    return not isinstance(value, bool) and math.isfinite(float(value))
+
+
+def _is_whole(value):
+    return _is_number(value) and int(value) == float(value)
+
+
+def _is_text(value):
+    return isinstance(value, str) and value != ""
+
+
+def _is_text_list(value):
+    return isinstance(value, list) and all(map(_is_text, value))
+
+
+def _is_bool(value):
+    as_bool(value)
+    return True
+
+
+def _is_memory(value):
+    from . import resources
+    return not isinstance(value, bool) and resources.parse_memory(value) >= 0
+
+
+def _is_duration(value):
+    from . import resources
+    return not isinstance(value, bool) and resources.parse_duration(value) >= 0
+
+
+_NUMBER = (_is_number, "a number")
+_MEMORY = (_is_memory, "a size such as 512m or 8g")
+_BOOL = (_is_bool, "true or false")
+_TEXT = (_is_text, "text")
+_TEXT_LIST = (_is_text_list, 'a list such as [".env"]')
+
+# For every key of DEFAULTS: a test, which may also raise, and what it asks for.
+_ACCEPTS = {
+    "mode": (("fast", "safe").__contains__, "fast or safe"),
+    "cpus": _NUMBER,
+    "memory": _MEMORY,
+    "memory_swap": (lambda v: str(v) == "-1" or _is_memory(v), "a size such as 8g, or -1"),
+    "pids": (_is_whole, "a whole number"),
+    "timeout": (_is_duration, "a time such as 45m or 12h"),
+    "network": (NETWORKS.__contains__, f"one of {', '.join(NETWORKS)}"),
+    "image": _TEXT,
+    "disk_warn_gb": _NUMBER,
+    "agent_home_template": _TEXT,
+    "skill_mounts": _TEXT_LIST,
+    "container_env": (lambda v: isinstance(v, dict), 'a map such as {"TZ": "UTC"}'),
+    "worktree_seed": _TEXT_LIST,
+    "mirror_plugins": _BOOL,
+    "admission_memlog_max_age_s": _NUMBER,
+    "admission_enabled": _BOOL,
+    "admission_memory_budget": _MEMORY,
+    "admission_mem_floor_gb": _NUMBER,
+    "admission_wait_timeout_s": _NUMBER,
+    "admission_wait_interval_s": _NUMBER,
+    "admission_disk_floor_gb": _NUMBER,
+    "admission_disk_path": _TEXT,
+    "admission_vhdx_path": _TEXT,
+}
+
+
+def check(key, value, where):
+    """`value`, or an error saying what is wrong with it and `where` it is set.
+    None is accepted for every setting: it means the default."""
+    if key not in _ACCEPTS:
+        close = difflib.get_close_matches(key, _ACCEPTS, n=1)
+        raise SandboxError(f"unknown setting {key!r} {where}",
+                           f"Did you mean {close[0]!r}?" if close else
+                           f"The settings are: {', '.join(_ACCEPTS)}.")
+    accepts, wanted = _ACCEPTS[key]
+    try:
+        ok = value is None or accepts(value)
+    except (TypeError, ValueError, OverflowError, SandboxError):
+        ok = False
+    if not ok:
+        raise SandboxError(f"bad {key} {where}: {value!r}", f"It must be {wanted}.")
+    return value
 
 
 def parse_value(text):

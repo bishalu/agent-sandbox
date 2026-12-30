@@ -73,7 +73,19 @@ def _sh(args):
 def run_checks(quick=False, with_quota=False):
     checks = []
     env = config.docker_env()
-    cfg = config.load_config()
+
+    # --- settings: the file, and the variables that win over it ---
+    cfg = None
+    try:
+        settings = config.load_config()
+        for key in config.DEFAULTS:
+            config.resolve(key, None, settings)
+        cfg = settings
+        checks.append(Check("settings", PASS, str(config.CONFIG_FILE)
+                            if config.CONFIG_FILE.exists() else "the defaults"))
+    except SandboxError as e:
+        checks.append(Check("settings", FAIL,
+                            f"{e.message} (the checks that need settings were skipped)", e.remedy))
 
     # --- platform ---
     is_wsl = "microsoft" in platform.uname().release.lower()
@@ -201,9 +213,12 @@ def run_checks(quick=False, with_quota=False):
         checks.append(Check("state directories", FAIL, str(e),
                             f"Check permissions on {config.ROOT}"))
 
+    if cfg is None:
+        return checks
+
     # --- disk ---
     free = cleanup.disk_free_gb()
-    warn_at = float(config.resolve("disk_warn_gb") or 40)
+    warn_at = float(config.resolve("disk_warn_gb", None, cfg))
     checks.append(Check(
         "disk headroom", PASS if free >= warn_at else WARN,
         f"{free:.0f} GiB free",
@@ -352,15 +367,14 @@ def _host_checks(cfg):
         checks.append(Check("agent home template", FAIL, e.message, e.remedy or ""))
 
     # --- memory log: the timer runs and the last sample is fresh ---
-    # A launch fails closed on this log, so a stopped timer or a stale line
-    # is a failed launch waiting to happen, not a warning.
-    checks.append(memlog_health_check(*memlog.health(cfg)))
+    settings = _settings_or_none(cfg)
+    checks.append(memlog_health_check(*memlog.health(cfg),
+                                      needed=settings is None or settings.enabled))
 
     # --- admission: config coherent, records honest, locks live, slice capped ---
     checks.append(admission_config_check(cfg, admission.read_state()))
     checks.append(stale_running_live(cfg))
     checks.append(project_locks_check(config.LOCK_DIR))
-    settings = _settings_or_none(cfg)
     if settings is not None:
         checks.append(slice_memory_max_check(settings, read_slice_memory_max(),
                                              slice_cgroup_dir().exists()))
@@ -393,11 +407,12 @@ def _host_checks(cfg):
 
 
 # ---------------------------------------------------------------- memlog
-def memlog_health_check(active, fresh):
+def memlog_health_check(active, fresh, needed=True):
     """The memlog timer runs and the last sample is fresh. `active` is
     whether the systemd user timer is active; `fresh` is the Freshness of the
-    log's last line. A launch fails closed on this log, so a stopped timer or
-    a stale line is a failed launch waiting to happen, not a warning."""
+    log's last line. With admission on, a launch fails closed on this log, so
+    a stopped timer or a stale line is a failed launch waiting to happen, not
+    a warning. With admission off nothing reads it: `needed` is False."""
     ok = active and fresh.fresh
     if active and fresh.fresh:
         detail = f"timer active, last sample {fresh.age_s:.0f} s old"
@@ -407,6 +422,8 @@ def memlog_health_check(active, fresh):
         detail = f"timer inactive; last sample {fresh.age_s:.0f} s old"
     else:
         detail = f"timer inactive; {fresh.reason}"
+    if not ok and not needed:
+        return Check("memlog", PASS, f"not needed, admission is off ({detail})")
     return Check(
         "memlog", PASS if ok else FAIL, detail,
         "" if ok else

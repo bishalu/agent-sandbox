@@ -39,7 +39,8 @@ step() { printf 'step %s: %s\n' "$1" "$2"; }
 fail() { printf 'FAIL at step %s: %s\n' "$1" "$2" >&2; exit 1; }
 
 # ---------------------------------------------------------------- 0. the gate
-doctor_json="$(agent-sandbox doctor --quick --json || true)"
+# Admission is on for this call because `doctor` does not ask for the memory log without it.
+doctor_json="$(AGENT_SANDBOX_ADMISSION_ENABLED=true agent-sandbox doctor --quick --json || true)"
 [[ -n "$doctor_json" ]] || fail 0 "agent-sandbox doctor --quick --json printed nothing"
 gate="$(printf '%s' "$doctor_json" | python3 -c '
 import json, sys

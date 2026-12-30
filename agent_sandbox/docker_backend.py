@@ -32,7 +32,21 @@ from .errors import DockerUnavailable, NotImplementedYet, RootfulDockerRefused
 # NET_ADMIN, no SYS_ADMIN, no SYS_PTRACE, no MKNOD, no SYS_CHROOT.
 DEFAULT_CAP_ADD = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "SETGID", "SETUID"]
 
-VALID_NETWORKS = ("full", "none", "restricted")
+
+def check_network(policy):
+    """Refuse a network policy that cannot be given, never downgrade it."""
+    if policy not in config.NETWORKS:
+        raise NotImplementedYet(
+            f"unknown network policy: {policy}",
+            f"Valid values: {', '.join(config.NETWORKS)}.",
+        )
+    if policy == "restricted":
+        raise NotImplementedYet(
+            "network policy 'restricted' is not implemented yet",
+            "Use --network full (default) or --network none. "
+            "'restricted' is reserved for a future outbound allowlist proxy "
+            "and deliberately fails rather than silently granting full access.",
+        )
 
 
 class LocalDockerBackend(SandboxBackend):
@@ -101,19 +115,7 @@ class LocalDockerBackend(SandboxBackend):
     def build_args(self, spec, container_name):
         """The full docker run argv, without a secret's value (see
         `Credentials.docker_args`). Separated out so it is testable."""
-        if spec.network not in VALID_NETWORKS:
-            raise NotImplementedYet(
-                f"unknown network policy: {spec.network}",
-                f"Valid values: {', '.join(VALID_NETWORKS)}.",
-            )
-        if spec.network == "restricted":
-            # Never silently downgrade to full.
-            raise NotImplementedYet(
-                "network policy 'restricted' is not implemented yet",
-                "Use --network full (default) or --network none. "
-                "'restricted' is reserved for a future outbound allowlist proxy "
-                "and deliberately fails rather than silently granting full access.",
-            )
+        check_network(spec.network)
 
         args = ["run", "--rm", "--name", container_name]
 

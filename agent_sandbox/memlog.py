@@ -391,7 +391,7 @@ def suggest_memory(peak_bytes, headroom=1.5, step=512 * 1024 ** 2, floor=1024 **
 
 
 def max_age_s(cfg=None):
-    return int(config.resolve("admission_memlog_max_age_s", None, cfg))
+    return int(float(config.resolve("admission_memlog_max_age_s", None, cfg)))
 
 
 # ---------------------------------------------------------------- systemd

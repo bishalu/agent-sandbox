@@ -3,11 +3,15 @@ and records, a resume does too. Docker and `gh` are the stand-ins of `launch`.""
 
 import json
 import os
+import stat
 import subprocess
+import sys
 
 import pytest
 
-from agent_sandbox import cli, config, hostgit, worktree
+from agent_sandbox import cli, config, hostgit, image, worktree
+
+ensure_image = image.ensure             # the `launch` fixture replaces it
 
 
 @pytest.fixture
@@ -109,3 +113,69 @@ def test_entering_a_direct_sandbox_takes_the_checkouts_lock(launch, repo, capfd)
     lock.unlink()
     launch(*enter)
     assert not lock.exists()
+
+
+@pytest.fixture
+def terminal(monkeypatch):
+    """Makes these standard streams terminals, and the others not."""
+    def terminal(*names):
+        for name in ("stdin", "stdout", "stderr"):
+            monkeypatch.setattr(getattr(sys, name), "isatty", lambda on=name in names: on)
+    return terminal
+
+
+@pytest.mark.parametrize("command", [["claude"], ["claude", "--resume"]])
+def test_a_command_run_from_a_terminal_gets_it(launch, repo, terminal, command):
+    terminal("stdin", "stdout", "stderr")
+    for target in (["run", str(repo), "--new"], None):
+        argv, _ = launch(*(target or ["enter", record()["sandbox_id"]]), "--", *command)
+        assert argv[argv.index("agent-sandbox:base") - 1:] == ["-it", "agent-sandbox:base", *command]
+
+
+@pytest.mark.parametrize("terminals, flags", [
+    (("stdin", "stdout", "stderr"), ["--json"]),
+    (("stdout", "stderr"), []), (("stdin", "stderr"), []), (("stdin", "stdout"), []), ((), []),
+])
+def test_a_piped_or_json_command_has_no_terminal_and_is_logged(launch, repo, terminal,
+                                                               terminals, flags):
+    terminal(*terminals)
+    argv, _ = launch(str(repo), *flags, "--", "claude")
+    assert not {"-i", "-t", "-it"} & set(argv)
+    assert os.path.exists(record()["logs"]["stdout"])
+
+
+@pytest.mark.parametrize("flags, says", [
+    (["--network", "restricted"], "restricted"), (["--image", "my/missing:1"], "my/missing:1")])
+def test_a_bad_network_or_image_stops_a_run_before_anything_exists(
+        launch, repo, monkeypatch, flags, says, capfd):
+    monkeypatch.setattr(image, "ensure", ensure_image)
+    monkeypatch.setattr(image, "exists", lambda image=None: False)
+    assert cli.main([str(repo), *flags, "--", "true"]) == 1
+    assert says in capfd.readouterr().err
+    assert list(config.WORKTREES.iterdir()) == list(config.RUNS.glob("*/run.json")) == []
+    branches = subprocess.run(["git", "-C", str(repo), "branch", "--list", "agent-sandbox/*"],
+                              capture_output=True, text=True, check=True).stdout
+    assert branches == ""
+
+
+def test_the_folder_with_the_logs_is_private(launch, repo):
+    old = os.umask(0o022)
+    try:
+        launch(str(repo), "--", "true")
+        folder = config.RUNS / record()["sandbox_id"]
+        assert (folder / "stdout.log").exists()
+        assert stat.S_IMODE(folder.stat().st_mode) == 0o700
+        folder.chmod(0o755)                 # as an earlier version left it
+        launch(str(repo), "--", "true")
+        assert stat.S_IMODE(folder.stat().st_mode) == 0o700
+    finally:
+        os.umask(old)
+
+
+@pytest.mark.parametrize("command", [
+    ["build"], ["clean", "--docker"], ["clean", "--docker", "--dry-run"], ["admission", "show"]])
+def test_a_command_that_needs_docker_says_how_to_get_it(launch, command, capfd):
+    (config.ROOT / "bin" / "docker").unlink()
+    assert cli.main(command) == 1
+    err = capfd.readouterr().err
+    assert "no docker program" in err and "Install rootless Docker" in err
