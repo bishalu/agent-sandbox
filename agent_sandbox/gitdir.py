@@ -14,18 +14,24 @@ the narrowest mount that makes git work:
   <repo>/.git/config.worktree     read-only   } (the main checkout's own)
   <repo>/.git/hooks               read-only   } into code that runs on the host
   <repo>/.git/modules             read-only   } the next time the user runs git
-  <repo>/.git/worktrees           read-only   } (fsmonitor, hooks, hooksPath,
-  <repo>/.git/worktrees/<id>      read-write  }  submodule dirs, other
+  <repo>/.git/info                read-only   } (fsmonitor, hooks, hooksPath,
+  <repo>/.git/worktrees           read-only   }  submodule dirs, other
+  <repo>/.git/worktrees/<id>      read-write  }
   <repo>/.git/worktrees/<id>/config.worktree  read-only  } worktrees' config)
   <repo>/.git/worktrees/<id>/commondir, gitdir  read-only  } the pointers git
   <worktree>/.git                 read-only at both places   } follows to find
                                   the worktree is mounted    } those settings
   <repo>/.git/HEAD, <repo>/.git/index  read-only: the main checkout's own
                                   state, which the worktree never needs
+  everything else in <repo>/.git  read-only, unless git in a worktree writes
+                                  it (`hostgit.SHARED`): a rebase the user has
+                                  in progress, for example
 
-The parent checkout itself is never mounted. An overlay whose host source
-does not exist is served from an empty file or directory under
-runs/<id>/git-overlays/ so the overlay is never skipped. What stays writable
+The parent checkout itself is never mounted. An overlay named above whose host
+source does not exist is served from an empty file or directory under
+runs/<id>/git-overlays/ so the overlay is never skipped. That does not work for
+names git reacts to even when they are empty, so what was there is noted
+(`hostgit.note_entries`) and compared after the run. What stays writable
 is a known limit (docs/design.md): refs and objects
 of the host repository, which an agent can create, rewrite, or delete. The
 worktree's own HEAD, index, logs and rebase state stay writable too: git
@@ -51,11 +57,15 @@ from .errors import MountError
 from .mounts import Mount
 
 OVERLAY_DIRNAME = "git-overlays"
-RO_DIRS = ("hooks", "modules", "worktrees")
+RO_DIRS = ("hooks", "info", "modules", "worktrees")
 # config.worktree at the common dir is the MAIN checkout's per-worktree config
 # once extensions.worktreeConfig is on (git sets it on sparse-checkout): the
 # same fsmonitor/hooksPath vector as config, so it is overlaid too.
 RO_FILES = ("config", "config.worktree", "HEAD", "index")
+# `git gc` would write info/refs, which only plain HTTP serving needs, and
+# report an error each time because info is read-only.
+GIT_ENV = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "repack.updateServerInfo",
+           "GIT_CONFIG_VALUE_0": "false"}
 
 
 def common_dir(path):
@@ -121,10 +131,25 @@ def pointer_mount(workspace, container):
 
 
 def git_mounts(workspace, common):
-    """The mount set for one worktree sandbox. Returns (mounts, trusted)."""
+    """The mount set for one worktree sandbox. Returns (mounts, trusted).
+    Also notes what the shared directory holds, for the check after the run."""
     sid = workspace.sandbox_id
     ws_path = pathlib.Path(workspace.path).resolve()
     admin = require_admin_dir(workspace, common)
+    present = hostgit.entries(common)
+    links = [str(common / name) for name, link in sorted(present.items()) if link]
+    if links:
+        # The mount would land on what the link points to, and leave the link
+        # itself for the agent to replace.
+        raise MountError(
+            f"a link in the shared git directory cannot be protected: {', '.join(map(repr, links))}",
+            "Replace it with a real file or folder. For hooks kept elsewhere, delete the link "
+            "and set core.hooksPath instead.",
+        )
+    protected = {*RO_FILES, *RO_DIRS}
+    others = sorted(name for name in present.keys() - protected if not hostgit.shared(name)
+                    and not name.endswith(".lock"))     # the user's git is at work just now
+    hostgit.note_entries(sid, common, present.keys() | protected)
 
     trusted = [
         Mount(common, common, purpose="git-common-dir"),
@@ -138,6 +163,9 @@ def git_mounts(workspace, common):
     for name in RO_DIRS:
         overlays.append(Mount(_overlay_source(sid, common / name, "dir"),
                               common / name, read_only=True, purpose="git-overlay"))
+    for name in others:
+        overlays.append(Mount(common / name, common / name, read_only=True,
+                              purpose="git-overlay"))
     overlays.append(Mount(_overlay_source(sid, admin / "config.worktree", "file"),
                           admin / "config.worktree", read_only=True,
                           purpose="git-overlay"))

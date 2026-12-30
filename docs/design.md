@@ -23,10 +23,12 @@ function, `_launch` in `cli.py`, in this order:
 2. Make or reopen the workspace, and save its record so that `list` and `rm` can see it whatever happens next.
 3. Build the image if it is missing or its files changed, and make the agent home if there is none.
 4. Mirror the host's Claude Code plugins, and find the credentials to pass.
-5. Work out the mounts. This also puts back any git pointer file an agent changed.
+5. Work out the mounts. This also puts back any git pointer file an agent changed, and notes what the shared `.git`
+   holds.
 6. Copy in the gitignored files named by `worktree_seed`.
 7. Record and print every mount, credential and configured variable, by name and never by value.
 8. If admission is on, wait for memory or refuse. Then start the container.
+9. When it has ended, compare the shared `.git` with the note. See [below](#the-shared-git-directory).
 
 `test_run_and_enter_are_the_same_launch` compares the Docker command, the printed lines and the record of the two.
 
@@ -58,8 +60,9 @@ it to. The host user, their configuration and the image are trusted.
 | Privileges in the container | all capabilities dropped, six added back; `no-new-privileges` | `test_no_new_privileges_and_only_six_capabilities` |
 | Host memory, processes and CPU | cgroup limits on every container | `test_a_process_over_the_memory_limit_is_killed` and the two after it |
 | Your checkout's files | the parent checkout is not mounted, only `.git` and the worktree | `test_default_command_is_exactly_this` |
-| Git settings and hooks of the repository | read-only mounts over the paths git takes commands from | `test_git_commits_inside_while_the_overlays_refuse_writes` |
-| The tool's own git commands on the host | directories named explicitly; hooks, file monitor, submodules and repository filters off for files an agent can edit | `test_nothing_the_agent_plants_runs_when_the_host_cleans_up` |
+| Git settings and hooks of the repository | everything in the shared `.git` that git in a worktree does not write is mounted read-only | `test_git_commits_inside_while_the_overlays_refuse_writes`, `test_everything_git_in_a_worktree_does_not_write_is_read_only` |
+| Your main checkout, from a merge, rebase or settings an agent left in the shared `.git` | anything new there is named after the run, and stops the tool until you have looked | `test_what_a_run_leaves_in_the_shared_directory_is_named` |
+| The tool's own git commands on the host | directories named explicitly; hooks, file monitor, submodules and every filter off; only programs from absolute `PATH` entries | `test_a_script_the_users_settings_name_runs_for_no_sandbox`, `test_a_redirected_pointer_runs_nothing`, `test_a_relative_path_entry_finds_no_program` |
 | Host files, when the tool makes or deletes a branch | a link in the shared `.git` stops it, except in the case below | `test_a_link_in_the_shared_directory_stops_git_from_writing` |
 | Host files, when the tool writes into a sandbox | folders opened by handle, links refused | `test_a_link_left_by_the_agent_is_not_followed`, `test_a_folder_swapped_for_a_link_during_the_copy_is_not_followed` |
 | API key and GitHub token | passed by name, so the value is not on the command line, in the record or in the output | `test_secrets_reach_the_container_but_no_process_listing` |
@@ -70,10 +73,13 @@ the shipped one. The others use a stand-in for Docker, or do not need it.
 
 ### What is not protected
 
-- **Git you run yourself.** Git run by hand inside a sandbox worktree can run code the agent left there. An agent can
-  also add a file to the shared `.git` that sends your own git to other settings, in the source repository too. The tool
-  looks for that file before each of its git commands and when a run ends, then stops and names it. It cannot stop git
-  you run before then. Review the work from a separate clone if you do not trust the agent.
+- **Git you run yourself.** Git run by hand inside a sandbox worktree can run code the agent left there. In the main
+  checkout, git can run code from something the agent added to the shared `.git`, if you run it before the tool has
+  looked: while the agent works, or after the tool was killed. Review the work from a separate clone if you do not trust
+  the agent.
+- **Settings you change while an agent runs.** `git config`, `git remote add` or `git push -u` in the main checkout
+  replaces `.git/config`. The read-only mount covers the old file and may not cover the new one, so an agent could then
+  change it. Change settings when no sandbox of the repository is running, or read `.git/config` afterwards.
 - **Links in the shared `.git`, while an agent runs.** Git follows links when it writes branches. The tool looks for them
   before it makes or deletes a sandbox branch, and stops if it finds one. An agent still running in another sandbox of
   the same repository could add one just after that look. Git you run yourself does not look at all.
@@ -96,6 +102,32 @@ the shipped one. The others use a stand-in for Docker, or do not need it.
 The deny list in the seeded Claude settings (`git push`, `gh pr` and others) prevents mistakes. It is not a boundary: it
 binds only Claude Code, and the agent can edit its own settings.
 
+### The shared git directory
+
+A sandbox shares the repository's `.git`, because its commits must arrive there. A few files make git run commands or
+read other settings merely by being present, and git has no complete list of them. So the tool does not look for bad
+names. It knows the few names that git writes when it works in a worktree (`SHARED` in `hostgit.py`): objects, refs, logs,
+packed refs and the like. Everything else is treated as yours:
+
+- What is there before a run is mounted read-only, so `.git/info` is too. A link at the top of `.git` refuses the start,
+  because the mount would protect what it points to and not the link.
+- What is not there cannot be mounted over without creating it, and git reacts to some names even when they are empty.
+  So the tool notes the names before a run. When the run ends, and before each git command it makes itself, it stops and
+  names whatever is new, and any link. The note is a file in `runs/<id>/`, so the check still happens if the run was
+  killed. It is deleted when a run ends with nothing found and nothing else uses the sandbox.
+
+The state of an agent's own rebase, merge or bisect is in `.git/worktrees/<id>/`, so ordinary work raises no alarm
+(`test_an_ordinary_session_raises_no_alarm`). Your own can: a rebase you start in the main checkout during a run is named
+too, since the tool cannot tell who made it. Finish it, or delete the note if you mean to keep what is new.
+
+The check does not catch:
+
+- git that you run before it, as said above
+- what is inside the names git writes: rewritten branches, recorded conflict resolutions in `rr-cache`, git-lfs objects,
+  and links below them. The tool checks the ones it writes through itself
+- something you deleted during the run and the agent put back under the same name
+- what an agent left before this check existed. The first note takes it for yours
+
 ## Why it is built this way
 
 **Root inside the container.** Under rootless Docker, container root is your host user, so files written to the worktree
@@ -114,6 +146,26 @@ there, so it cannot be created either.
 
 **Read-only `.git/config` breaks some commands.** `git config` and `git remote add` fail inside, as do submodule
 operations. The commit identity is passed as variables instead, and a repository without one is refused before the start.
+So is the setting that keeps `git gc` from writing `.git/info/refs`, a file only needed to serve a repository as plain
+files over HTTP.
+
+**No filter runs on the host, git-lfs and git-crypt included.** A filter named in your settings can be a script in the
+worktree. An installed one is no safer: git-lfs follows links and reads settings that an agent can leave for it. So files
+that need a filter are left as git stores them, a git-lfs file as its pointer. The tool says so when it makes a sandbox.
+Once such files are fetched inside, they can look changed, and removal then needs `--force`. Turning filters off needs
+git 2.31, and an older one is refused.
+
+**No sparse checkout.** Git copies the list of paths to the new worktree through whatever link an agent left in its
+place, so a sandbox always gets all tracked files.
+
+**A lock for each sandbox.** Every launch of it holds the lock shared from before its first preparation until its end.
+Removal needs it alone, so `clean` cannot delete a sandbox whose image is still being built. The kernel drops the lock
+when its holder dies.
+
+**Removal deletes the folder first.** Git then has none of the agent's files to read, and drops its record of the
+worktree even when that is damaged or locked. It never prunes, since another worktree may be on a disk that is not
+plugged in. Commits that were checked out and that no branch holds are named, but do not stop removal: amending and
+rebasing leave the same traces.
 
 **Declared mounts use `--mount`.** `-v` creates a missing source as an empty folder, which would hide a wrong path. Only
 the package caches, the workspace and the credentials use `-v`.
@@ -156,6 +208,9 @@ settings. The tool says so and changes nothing, because the home also holds the 
 - Git does not work inside a sandbox made from a submodule or a linked worktree. The start prints a warning.
 - The Claude login is mounted read-only, so a token refreshed inside is not saved. `doctor` warns when under an hour is
   left on it. Running `claude` on the host refreshes it.
+- A sandbox that an old version made from inside another sandbox's workspace is never inspected with git. `rm --force`
+  deletes its folder and record, and leaves its branch in the repository.
+- A file marked `skip-worktree` or `assume-unchanged` counts as unsaved work even if it was not edited.
 - A copied workspace has no history to compare with, so removing one always needs `rm --force`.
 - Two containers may run in one sandbox at once, and they share its files. Their writes to `run.json` can overwrite each
   other. Removal therefore asks Docker as well as the record.

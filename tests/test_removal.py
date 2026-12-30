@@ -12,7 +12,7 @@ import subprocess
 
 import pytest
 
-from agent_sandbox import cleanup, cli, config, state, worktree
+from agent_sandbox import cleanup, cli, config, image, state, worktree
 from agent_sandbox.metadata import RunRecord
 from test_hostgit import _admin, _git, launched, repo, user, ws  # noqa: F401  (fixtures)
 
@@ -117,6 +117,116 @@ def test_a_sandbox_whose_folder_was_pruned_by_the_user_can_be_removed(repo, ws, 
     _git(repo, "worktree", "remove", ws.path)
     assert cli.main(CLEAN) == 0
     assert RunRecord.load(SID) is None
+
+
+def test_a_branch_that_only_points_to_the_sandbox_branch_holds_nothing(repo, ws, docker, capfd):
+    commit = _commit(ws)
+    _git(repo, "symbolic-ref", "refs/heads/alias", f"refs/heads/{ws.branch}")
+    _git(repo, "symbolic-ref", "refs/remotes/alias", f"refs/heads/{ws.branch}")
+    assert cli.main(RM) == 1
+    assert commit[:7] in capfd.readouterr().err
+
+
+@pytest.mark.parametrize("command", [RM, [*RM, "--force"], CLEAN], ids=" ".join)
+def test_commits_left_on_a_detached_head_are_named_on_removal(repo, ws, docker, capfd, command):
+    _git(ws.path, "checkout", "-q", "--detach")
+    commit = _commit(ws)
+    _git(ws.path, "checkout", "-q", ws.branch)
+    assert cli.main(command) == 0
+    assert commit[:7] in capfd.readouterr().err
+    assert not ws.path.exists()
+
+
+def test_removal_without_commits_left_behind_names_none(repo, ws, docker, capfd):
+    _git(repo, "branch", "topic", _commit(ws))
+    assert cli.main(RM) == 0
+    assert capfd.readouterr().err == ""
+
+
+def test_other_worktrees_are_left_alone(repo, ws, docker, tmp_path):
+    """One whose folder is missing may be on a disk that is not plugged in."""
+    for name in ("theirs", "src-00000002"):
+        _git(repo, "worktree", "add", "-q", "--detach", str(tmp_path / name))
+        (tmp_path / name).rename(tmp_path / f"{name}-moved")
+    assert cli.main(RM) == 0
+    assert not _admin(repo, ws).exists()
+    assert sorted(p.name for p in (repo / ".git" / "worktrees").iterdir()) == [
+        "src-00000002", "theirs"]
+
+
+@pytest.mark.parametrize("folder", ["there", "gone"])
+def test_a_locked_worktree_is_removed_whole(repo, ws, docker, folder):
+    _git(ws.path, "worktree", "lock", str(ws.path))
+    if folder == "gone":
+        ws.path.rename(ws.path.with_name("moved"))
+    assert cli.main(RM) == 0
+    assert not ws.path.exists() and not _admin(repo, ws).exists()
+    assert not _git(repo, "branch", "--list", ws.branch)
+
+
+def test_a_branch_git_will_not_delete_is_reported_and_the_record_kept(repo, ws, docker, capfd):
+    _git(ws.path, "checkout", "-q", "--detach")
+    _git(repo, "checkout", "-q", ws.branch)
+    assert cli.main(RM) == 1
+    assert ws.branch in capfd.readouterr().err
+    assert RunRecord.load(SID)
+    _git(repo, "checkout", "-q", "main")
+    assert cli.main(RM) == 0
+    assert RunRecord.load(SID) is None and not _git(repo, "branch", "--list", ws.branch)
+
+
+def test_a_folder_that_cannot_be_deleted_is_reported(repo, ws, docker, capfd):
+    stuck = ws.path / "stuck"
+    stuck.mkdir()
+    (stuck / "f").write_text("x\n")
+    stuck.chmod(0o555)
+    try:
+        assert cli.main([*RM, "--force"]) == 1
+        assert "could not delete" in capfd.readouterr().err
+        assert RunRecord.load(SID)
+    finally:
+        stuck.chmod(0o755)
+    assert cli.main([*RM, "--force"]) == 0
+
+
+@pytest.mark.parametrize("flags", [[], ["--force"]], ids=["rm", "rm --force"])
+def test_an_unknown_sandbox_is_an_error(repo, ws, docker, capfd, flags):
+    assert cli.main(["rm", "src-0000000l", *flags]) == 1
+    assert "no sandbox 'src-0000000l'" in capfd.readouterr().err
+    assert ws.path.exists()
+
+
+# ---------------------------------------------------------------- work that git status does not show
+@pytest.mark.parametrize("mark", ["--skip-worktree", "--assume-unchanged"])
+@pytest.mark.parametrize("command", [RM, CLEAN], ids=" ".join)
+def test_an_edit_git_was_told_to_ignore_is_work(repo, ws, docker, capfd, command, mark):
+    _git(ws.path, "update-index", mark, "tracked")
+    (ws.path / "tracked").write_text("edited\n")
+    cli.main(command)
+    assert "'tracked'" in "".join(capfd.readouterr())
+    assert (ws.path / "tracked").read_text() == "edited\n"
+
+
+def test_a_file_left_out_of_a_sparse_checkout_is_not_work(repo, ws, docker):
+    _git(ws.path, "update-index", "--skip-worktree", "tracked")
+    (ws.path / "tracked").unlink()
+    assert cli.main(RM) == 0
+
+
+@pytest.mark.parametrize("backend", ["--merge", "--apply"])
+def test_changes_set_aside_by_a_stopped_rebase_are_work(repo, ws, docker, capfd, backend):
+    (repo / "clash").write_text("main\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "clash")
+    _commit(ws, "clash")
+    _git(repo, "branch", "keep", ws.branch)      # the commit alone is safe to drop
+    (ws.path / "tracked").write_text("not committed\n")
+    with pytest.raises(subprocess.CalledProcessError):
+        _git(ws.path, "rebase", backend, "--autostash", "main")
+    _git(ws.path, "checkout", "-q", "-f", "HEAD")
+    assert cli.main(RM) == 1
+    assert "--autostash" in capfd.readouterr().err
+    assert ws.path.exists()
 
 
 def test_forced_removal_discards_commits(repo, ws, docker):
@@ -249,6 +359,36 @@ def test_clean_checks_again_before_each_removal(repo, ws, docker, capfd, monkeyp
     out = capfd.readouterr().out
     assert f"kept {SID}" in out and f"removed {SID}" not in out
     assert ws.path.exists()
+
+
+@pytest.mark.parametrize("command", [RM, CLEAN, [*CLEAN, "--force"]], ids=" ".join)
+def test_a_sandbox_being_started_is_left_alone(
+        repo, ws, docker, launched, capfd, monkeypatch, command):
+    """Before a container or a record of one exists, as while an image is built."""
+    def ensure(img, **kw):
+        assert cli.main(command) == (1 if command == RM else 0)
+        assert "in use" in "".join(capfd.readouterr())
+        return img
+
+    monkeypatch.setattr(image, "ensure", ensure)
+    assert cli.main(["enter", SID, "--", "true"]) == 0
+    assert ws.path.exists() and len(launched) == 1
+    assert cli.main(RM) == 0                     # and once it has ended, it can go
+    assert not list(config.LOCK_DIR.glob(f"{SID}*"))
+
+
+def test_a_start_that_loses_to_a_removal_says_so(repo, ws, docker, launched, capfd, monkeypatch):
+    real = worktree.reopen
+
+    def reopen(sandbox_id):
+        found = real(sandbox_id)
+        assert cli.main(RM) == 0
+        return found
+
+    monkeypatch.setattr(worktree, "reopen", reopen)
+    assert cli.main(["enter", SID, "--", "true"]) == 1
+    assert "has just been removed" in capfd.readouterr().err
+    assert launched == [] and RunRecord.load(SID) is None
 
 
 def test_docker_cleanup_leaves_a_container_that_has_started_since(monkeypatch):

@@ -33,6 +33,7 @@ def test_no_host_home_ssh_key_or_docker_socket_is_visible(host):
 
 def test_git_commits_inside_while_the_overlays_refuse_writes(host):
     git = host.repo / ".git"
+    (git / "sequencer").mkdir()                     # as if the user had stopped a cherry-pick
     config = (git / "config").read_bytes()
     hooks = sorted(p.name for p in (git / "hooks").iterdir())
     result, out = host.run(f"""
@@ -41,13 +42,14 @@ def test_git_commits_inside_while_the_overlays_refuse_writes(host):
         for f in config config.worktree HEAD index; do
             (echo x >> "{git}/$f") 2>/dev/null && echo "WRITABLE $f"
         done
-        for d in hooks modules worktrees; do
+        for d in hooks info modules sequencer worktrees; do
             touch "{git}/$d/planted" 2>/dev/null && echo "WRITABLE $d"
         done
+        mv "{git}/info" "{git}/lfs" 2>/dev/null && echo "MOVED info"
         (echo x >> "$admin/config.worktree") 2>/dev/null && echo "WRITABLE worktree config"
         echo checked""")
     assert result["exit_code"] == 0, out
-    assert "WRITABLE" not in out and "checked" in out
+    assert "WRITABLE" not in out and "MOVED" not in out and "checked" in out
     assert (git / "config").read_bytes() == config
     assert sorted(p.name for p in (git / "hooks").iterdir()) == hooks
     assert host.git("log", "-1", "--format=%s", result["branch"]) == "inside\n"
@@ -90,7 +92,9 @@ def test_everyday_git_works_with_the_pointers_read_only(host):
         echo stashed >> one; git stash -q; git stash pop -q; git checkout -q one
         git switch -q "$start"
         git branch -D picked
-        git gc -q --prune=now
+        git gc -q --prune=now 2> gc.log
+        test ! -s gc.log
+        rm gc.log
         git worktree prune
         git fsck --strict
         git status --porcelain""")
@@ -98,6 +102,20 @@ def test_everyday_git_works_with_the_pointers_read_only(host):
     subjects = host.git("log", "--format=%s", result["branch"]).split()
     assert sorted(subjects) == ["init", "merged", "one", "three", "two"]
     assert host.git("log", "-1", "--format=%s", "rebased") == "four\n"
+    # None of it is taken for tampering, nor is what Docker made to mount over.
+    p = host.tool("clean", "--older-than", "0", "--dry-run")
+    assert p.returncode == 0 and "unexpected" not in p.stderr, p.stderr
+
+
+def test_what_the_agent_adds_to_the_shared_git_directory_is_named(host):
+    git = host.repo / ".git"
+    p = host.tool("run", str(host.repo), "--new", "--image", host.image, "--cpus", "1",
+                  "--memory", "512m", "--timeout", "2m", "--",
+                  "mkdir", str(git / "rebase-merge"))
+    assert p.returncode == 1 and repr(str(git / "rebase-merge")) in p.stderr, p.stderr
+    (git / "rebase-merge").rmdir()
+    p = host.tool("clean", "--older-than", "0")
+    assert p.returncode == 0 and "removed" in p.stdout, p.stderr
 
 
 def test_nothing_the_agent_plants_runs_when_the_host_cleans_up(host):

@@ -15,7 +15,7 @@ import re
 import sys
 
 from . import (admission, agent_home, cleanup, config, credentials, doctor,
-               hostgit, memlog, plugins, image, mounts, resources, state, worktree)
+               memlog, plugins, image, mounts, resources, state, worktree)
 from .backend import SandboxSpec
 from .docker_backend import LocalDockerBackend
 from .errors import AdmissionRefused, AdmissionTimeout, SandboxError, SandboxNotFound
@@ -75,11 +75,9 @@ def _split_command(argv):
 
 
 def _planted_file(ws):
-    """The error naming a file the agent left to redirect the host's git, or None."""
-    if ws.kind == "copy":
-        return None
+    """The error naming what the agent left for the host's git, or None."""
     try:
-        hostgit.locate(ws.repo)
+        worktree.after_run(ws)
     except SandboxError as e:
         return e
     return None
@@ -203,6 +201,7 @@ def _launch(args, command, open_workspace):
 
     ws = open_workspace()
     try:
+        ws.hold()
         # Saved before anything else can fail, so that `list` and `rm` always
         # see the workspace and its branch.
         rec = RunRecord.load(ws.sandbox_id) or RunRecord(ws.sandbox_id)
@@ -269,7 +268,7 @@ def _launch(args, command, open_workspace):
         ))
     finally:
         ws.release()
-    planted = _planted_file(ws)
+        planted = _planted_file(ws)
 
     # Only after a clean exit, and only when `remove` finds no unsaved work
     # and no other container using the sandbox.

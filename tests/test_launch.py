@@ -7,7 +7,7 @@ import subprocess
 
 import pytest
 
-from agent_sandbox import cli, config, worktree
+from agent_sandbox import cli, config, hostgit, worktree
 
 
 @pytest.fixture
@@ -86,6 +86,11 @@ def test_a_bad_variable_setting_stops_a_run_before_anything_exists(launch, repo,
     assert cli.main(["run", str(repo), "--", "true"]) == 1
     assert "container_env" in capfd.readouterr().err
     assert list(config.WORKTREES.iterdir()) == []
+
+
+def test_the_note_of_the_shared_git_directory_ends_with_the_run(start, repo):
+    start()
+    assert not list(config.RUNS.glob(f"*/{hostgit.ENTRIES}"))
 
 
 def test_rm_removes_the_workspace_after_a_clean_exit(start):

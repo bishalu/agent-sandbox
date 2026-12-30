@@ -30,7 +30,7 @@ def ws(repo, tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("path", [
-    "config", "config.worktree", "HEAD", "index", "hooks", "modules", "worktrees",
+    "config", "config.worktree", "HEAD", "index", "hooks", "info", "modules", "worktrees",
     "worktrees/src-00000001/config.worktree",
     "worktrees/src-00000001/commondir", "worktrees/src-00000001/gitdir"])
 def test_overlay_is_read_only(repo, ws, path):
@@ -56,6 +56,27 @@ def test_read_write_mounts_are_exactly_the_trusted_set(repo, ws):
     assert writable == trusted
     assert [m.host for m in writable] == [
         repo / ".git", ws.path, repo / ".git" / "worktrees" / ws.sandbox_id]
+
+
+def test_everything_git_in_a_worktree_does_not_write_is_read_only(repo, ws):
+    """A rebase the user has in progress, for example, or a tool's own folder."""
+    git = repo / ".git"
+    for name in ("rebase-merge", "sequencer", "some-tool"):
+        (git / name).mkdir()
+    (git / "BISECT_LOG").write_text("")
+    mounted, _ = gitdir.git_mounts(ws, git)
+    read_only = {m.host.name for m in mounted if m.read_only and m.host.parent == git}
+    assert {p.name for p in git.iterdir()} - read_only == {"objects", "refs", "logs"}
+
+
+@pytest.mark.parametrize("name", ["hooks", "config", "info", "description", "objects"])
+def test_a_link_in_the_shared_directory_is_refused_before_a_start(repo, ws, tmp_path, name):
+    path = repo / ".git" / name
+    path.rename(tmp_path / "elsewhere")
+    path.symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(MountError) as e:
+        gitdir.git_mounts(ws, repo / ".git")
+    assert str(path) in e.value.message
 
 
 def test_a_missing_overlay_source_is_replaced_by_an_empty_one(repo, ws):

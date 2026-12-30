@@ -140,6 +140,7 @@ def plan_for(workspace, cfg, home=None, resources=None):
             git, trusted = gitdir.git_mounts(workspace, common)
             plan.mounts += git
             plan.trusted += trusted
+            plan.env.update(gitdir.GIT_ENV)
         else:
             plan.warnings.append(
                 f"source repository {workspace.repo} no longer resolves as a git "
