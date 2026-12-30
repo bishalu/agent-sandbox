@@ -377,6 +377,12 @@ def test_a_sandbox_being_started_is_left_alone(
     assert not list(config.LOCK_DIR.glob(f"{SID}*"))
 
 
+def test_an_unknown_sandbox_is_reported_before_an_image_is_built(launched, monkeypatch, capfd):
+    monkeypatch.setattr(image, "ensure", lambda *a, **kw: pytest.fail("built an image"))
+    assert cli.main(["enter", "gone-00000000", "--", "true"]) == 1
+    assert "no sandbox 'gone-00000000'" in capfd.readouterr().err
+
+
 def test_a_start_that_loses_to_a_removal_says_so(repo, ws, docker, launched, capfd, monkeypatch):
     real = worktree.reopen
 

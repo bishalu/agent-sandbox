@@ -20,7 +20,8 @@ worktree. `--direct` uses the live checkout and has no worktree at all.
 function, `_launch` in `cli.py`, in this order:
 
 1. Read the settings, check that Docker answers and is rootless, and build the image if it is missing or its files
-   changed. A custom image is only looked for. A failure here leaves no worktree or branch behind.
+   changed. A custom image is only looked for. A failure here leaves no worktree or branch behind. `enter` reopens its
+   sandbox before the image step, so that nothing removes it during a build.
 2. Make or reopen the workspace, and save its record so that `list` and `rm` can see it whatever happens next.
 3. Make the agent home if there is none.
 4. Mirror the host's Claude Code plugins, and find the credentials to pass.

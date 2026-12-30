@@ -170,16 +170,17 @@ def cmd_enter(args, command):
             raise SandboxNotFound(
                 f"no sandbox {args.sandbox_id!r} (or its workspace is gone)", f"{PROG} list")
         return ws
-    return _launch(args, command, reopen)
+    return _launch(args, command, reopen, exists=True)
 
 
 # ---------------------------------------------------------------- launch
-def _launch(args, command, open_workspace):
+def _launch(args, command, open_workspace, exists=False):
     """Run one container in the workspace `open_workspace` makes or reopens.
 
     The only way `run` and `enter` start a container. A bad settings file, a
-    Docker outage and a missing image are found before `open_workspace` is
-    called, so they leave no worktree or branch behind.
+    Docker outage and a missing image are found before a workspace is made, so
+    they leave no worktree or branch behind. One that `exists` is held first,
+    so that nothing removes it while its image is built.
     """
     def say(line):
         if not args.json:
@@ -199,7 +200,8 @@ def _launch(args, command, open_workspace):
     backend = LocalDockerBackend(strict_caps=args.strict_caps,
                                  force_admission=args.force, wait=args.wait)
     backend.preflight()
-    image.ensure(img, quiet=bool(args.json), force=args.force_build)
+    if not exists:
+        image.ensure(img, quiet=bool(args.json), force=args.force_build)
     # A command started from a terminal gets it, as a shell does. Otherwise its
     # output is captured, so that a pipe or --json receives it.
     interactive = not command or (not args.json and all(
@@ -208,6 +210,8 @@ def _launch(args, command, open_workspace):
     ws = open_workspace()
     try:
         ws.hold()
+        if exists:
+            image.ensure(img, quiet=bool(args.json), force=args.force_build)
         # Saved before anything else can fail, so that `list` and `rm` always
         # see the workspace and its branch.
         rec = RunRecord.load(ws.sandbox_id) or RunRecord(ws.sandbox_id)
