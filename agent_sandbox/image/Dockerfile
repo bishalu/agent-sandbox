@@ -71,9 +71,10 @@ RUN arch="$(dpkg --print-architecture)" \
     && gh --version
 
 # AWS CLI v2, so an agent holding scoped AWS credentials can use it directly.
-# Copied from AWS's own image pinned by digest. The version is checked because
+# Copied from AWS's own image on Docker Hub, pinned by digest: its copy on Amazon ECR
+# often refuses downloads without an account. The version is checked because
 # the tag of a newer image was found to hold different versions for amd64 and arm64.
-COPY --from=public.ecr.aws/aws-cli/aws-cli:2.44.8@sha256:907b541299a1205cec6fb80ac7c4aec3c7bff7159b1cf5e2241a03fe253e60a1 \
+COPY --from=amazon/aws-cli:2.44.8@sha256:907b541299a1205cec6fb80ac7c4aec3c7bff7159b1cf5e2241a03fe253e60a1 \
     /usr/local/aws-cli /usr/local/aws-cli
 RUN ln -s /usr/local/aws-cli/v2/current/bin/aws /usr/local/aws-cli/v2/current/bin/aws_completer /usr/local/bin/ \
     && aws --version | grep -q '^aws-cli/2\.44\.8 '
