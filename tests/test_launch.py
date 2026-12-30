@@ -44,7 +44,7 @@ def record():
 
 def test_run_and_enter_are_the_same_launch(launch, repo, capfd, monkeypatch):
     # Making a sandbox warns about the filters this machine has, such as git-lfs.
-    monkeypatch.setattr(hostgit, "filters", lambda root: [])
+    monkeypatch.setattr(hostgit, "filters", lambda path, root: [])
     (repo / ".gitignore").write_text(".env\n")
     (repo / ".env").write_text("A=1\n")
     config.CONFIG_FILE.write_text(json.dumps(

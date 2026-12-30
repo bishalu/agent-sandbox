@@ -72,6 +72,16 @@ def open_beneath(root, rel):
     return open(fd, "rb")
 
 
+def read_beneath(root, rel, limit=1 << 20):
+    """The content of the plain file at `root`/`rel`. Refuses one longer than
+    `limit`: an agent can make a file of any length that takes no space."""
+    with open_beneath(root, rel) as f:
+        content = f.read(limit + 1)
+    if len(content) > limit:
+        raise Refused(f"{pathlib.Path(root, rel)} is longer than {limit} bytes")
+    return content
+
+
 def write_beneath(root, rel, source, mode, folder_mode=0o777):
     """Put the rest of the open file `source` at `root`/`rel`, with permissions
     `mode`, making missing folders. A link already there is replaced, never
@@ -97,19 +107,70 @@ def write_beneath(root, rel, source, mode, folder_mode=0o777):
         os.close(folder)
 
 
-def unlock_folders(top):
-    """Let the owner list and empty `top` and every folder beneath it, as far as
-    possible, and follow no link. `top`'s own parent must be one the agent
-    cannot replace."""
+def delete_folder(top):
+    """Delete the folder `top` and all beneath it, as far as possible. Follows
+    no link, and opens folders without permissions to their owner. `top`'s own
+    parent must be one the agent cannot replace.
+
+    One folder is open at a time and nothing recurses, so that no depth is too
+    much. The way up is `..`, taken only if it is the folder we came from."""
     top = pathlib.Path(top)
-    parent = os.open(top.parent, os.O_RDONLY | os.O_DIRECTORY)
+    fd = os.open(top.parent, os.O_RDONLY | os.O_DIRECTORY)
+    levels = [(_identity(fd), [top.name])]      # a folder, and those in it still to delete
     try:
-        _unlock_folder(top.name, parent)
+        while True:
+            names = levels[-1][1]
+            if names:
+                child = _enter(names[-1], fd)
+                if child is None:
+                    names.pop()
+                    continue
+                os.close(fd)
+                fd = child
+                levels.append((_identity(fd), _delete_files(fd)))
+                continue
+            levels.pop()
+            if not levels:
+                return
+            up = os.open("..", os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
+            os.close(fd)
+            fd = up
+            if _identity(fd) != levels[-1][0]:
+                return                          # moved meanwhile
+            try:
+                os.rmdir(levels[-1][1].pop(), dir_fd=fd)
+            except OSError:
+                pass
+    except OSError:
+        return
     finally:
-        os.close(parent)
+        os.close(fd)
 
 
-def _unlock_folder(name, parent):
+def _identity(fd):
+    about = os.fstat(fd)
+    return about.st_dev, about.st_ino
+
+
+def _delete_files(fd):
+    """Delete what is no folder in the open folder `fd`; the names of the folders."""
+    folders = []
+    with os.scandir(fd) as found:
+        entries = [(entry.name, entry.is_dir(follow_symlinks=False)) for entry in found]
+    for name, is_folder in entries:
+        if is_folder:
+            folders.append(name)
+            continue
+        try:
+            os.unlink(name, dir_fd=fd)
+        except OSError:
+            pass
+    return folders
+
+
+def _enter(name, parent):
+    """A handle on the folder `name`, which its owner may then list and empty;
+    None when it cannot be had."""
     flags = os.O_DIRECTORY | os.O_NOFOLLOW
     try:
         if hasattr(os, "O_PATH"):
@@ -122,15 +183,9 @@ def _unlock_folder(name, parent):
                 os.close(fd)
         else:
             os.chmod(name, 0o700, dir_fd=parent, follow_symlinks=False)
-        fd = os.open(name, os.O_RDONLY | flags, dir_fd=parent)
     except OSError:
-        return
+        pass                    # another user's, who may have let us in
     try:
-        with os.scandir(fd) as found:
-            inside = [entry.name for entry in found if entry.is_dir(follow_symlinks=False)]
-        for child in inside:
-            _unlock_folder(child, fd)
+        return os.open(name, os.O_RDONLY | flags, dir_fd=parent)
     except OSError:
-        pass
-    finally:
-        os.close(fd)
+        return None

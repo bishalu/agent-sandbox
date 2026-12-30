@@ -206,3 +206,43 @@ def test_a_folder_swapped_for_a_link_during_the_copy_is_not_followed(
     worktree.seed(ws, ["secrets"])
     assert swapped and (ws.path / "moved" / "a").read_text() == "a1\n"
     assert list(outside.iterdir()) == []
+
+
+@pytest.mark.parametrize("rotated", [False, True])
+def test_a_huge_file_in_place_of_a_seeded_one_is_kept_and_not_read(repo, ws, monkeypatch, rotated):
+    (repo / ".env").write_text("KEY=one\n")
+    worktree.seed(ws, [".env"])
+    if rotated:
+        (repo / ".env").write_text("KEY=another\n")
+    with open(ws.path / ".env", "wb") as f:
+        f.truncate(2 ** 40)
+    real = worktree._sha256
+
+    def sha256(f):
+        assert os.fstat(f.fileno()).st_size < 100, "read the huge file"
+        return real(f)
+
+    monkeypatch.setattr(worktree, "_sha256", sha256)
+    assert worktree.seed(ws, [".env"]).kept == [".env"]
+
+
+def test_a_manifest_without_sizes_still_refreshes(repo, ws):
+    """As an older version wrote it."""
+    (repo / ".env").write_text("KEY=one\n")
+    worktree.seed(ws, [".env"])
+    manifest = config.RUNS / ws.sandbox_id / worktree.SEED_MANIFEST
+    data = json.loads(manifest.read_text())
+    del data["sizes"]
+    manifest.write_text(json.dumps(data))
+    (repo / ".env").write_text("KEY=rotated\n")
+    assert worktree.seed(ws, [".env"]).kept == []
+    assert (ws.path / ".env").read_text() == "KEY=rotated\n"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read every file")
+def test_a_seeded_file_the_run_made_unreadable_is_kept_and_named(repo, ws):
+    (repo / ".env").write_text("KEY=1\n")
+    worktree.seed(ws, [".env"])
+    (ws.path / ".env").chmod(0)
+    result = worktree.seed(ws, [".env"])
+    assert result.warnings == ["worktree_seed: kept run-modified seed path .env"]

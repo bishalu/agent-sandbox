@@ -69,13 +69,13 @@ it to. The host user, their configuration and the image are trusted.
 | Privileges in the container | all capabilities dropped, six added back; `no-new-privileges` | `test_no_new_privileges_and_only_six_capabilities` |
 | Host memory, processes and CPU | cgroup limits on every container | `test_a_process_over_the_memory_limit_is_killed` and the two after it |
 | Your checkout's files | the parent checkout is not mounted, only `.git` and the worktree | `test_default_command_is_exactly_this` |
-| Git settings and hooks of the repository | everything in the shared `.git` that git in a worktree does not write is mounted read-only | `test_git_commits_inside_while_the_overlays_refuse_writes`, `test_everything_git_in_a_worktree_does_not_write_is_read_only` |
+| Git settings and hooks of the repository | everything in the shared `.git` that git in a worktree does not write is mounted read-only, as it was at the start. [Files you replace during a run](#what-is-not-protected) may not be covered | `test_git_commits_inside_while_the_overlays_refuse_writes`, `test_everything_git_in_a_worktree_does_not_write_is_read_only` |
 | Your main checkout, from a merge, rebase or settings an agent left in the shared `.git` | anything new there is named after the run, and stops the tool until you have looked | `test_what_a_run_leaves_in_the_shared_directory_is_named` |
 | The tool's own git commands on the host | directories named explicitly; hooks (those in settings too), file monitor, submodules and every filter off; only programs from absolute `PATH` entries | `test_a_script_the_users_settings_name_runs_for_no_sandbox`, `test_a_hook_in_the_users_settings_is_off`, `test_a_redirected_pointer_runs_nothing`, `test_a_relative_path_entry_finds_no_program` |
-| Other files and repositories on the host, when the tool runs git | before each command, a link anywhere in what git writes in the shared `.git`, or a changed list of alternates, stops it, except in the case below | `test_a_link_in_the_shared_directory_stops_git_from_writing`, `test_no_sandbox_gets_the_content_of_another_repository` |
+| Other files and repositories on the host, when the tool runs git | before each command, a link anywhere in what git writes in the shared `.git`, or a changed list of alternates, stops it, except in the case below. So does a link in git's own folder for a sandbox, before git reads that folder | `test_a_link_in_the_shared_directory_stops_git_from_writing`, `test_no_sandbox_gets_the_content_of_another_repository`, `test_a_damaged_sandbox_is_named_and_can_still_be_removed` |
 | Host files, when the tool writes into a sandbox | folders opened by handle, links refused | `test_a_link_left_by_the_agent_is_not_followed`, `test_a_folder_swapped_for_a_link_during_the_copy_is_not_followed` |
 | API key and GitHub token | passed by name, so the value is not on the command line, in the record or in the output | `test_secrets_reach_the_container_but_no_process_listing` |
-| Unmerged work | `rm`, `clean` and `--rm` check the worktree, its checked-out commit and its branch, and keep what they cannot check, or what git gives no answer about in five minutes | `tests/test_removal.py` |
+| Unmerged work | `rm`, `clean` and `--rm` check the worktree, its checked-out commit and its branch, and keep what they cannot check, or what git gives no answer about in five minutes. They believe the repository's own branches and objects, see History below | `tests/test_removal.py` |
 
 The tests in `tests/integration/` need a real rootless Docker and run in CI, with a small image of their own rather than
 the shipped one. The others use a stand-in for Docker, or do not need it.
@@ -89,6 +89,9 @@ the shipped one. The others use a stand-in for Docker, or do not need it.
 - **Settings you change while an agent runs.** `git config`, `git remote add` or `git push -u` in the main checkout
   replaces `.git/config`. The read-only mount covers the old file and may not cover the new one, so an agent could then
   change it. Change settings when no sandbox of the repository is running, or read `.git/config` afterwards.
+- **`.git/HEAD` and `.git/index`, once you use git in the main checkout.** `git add`, `git commit` and `git switch` there
+  replace these files, and the same holds for them. An agent could then change which branch your checkout is on and what
+  is staged in it. Look at `git status` before you commit there, if you used git during a run.
 - **Builds, tests and scripts you run yourself.** Run on the host inside a sandbox worktree, they can run code the agent
   wrote, with your rights. Run them in the sandbox.
 - **The shared `.git`, while another agent runs in it.** The tool looks through the shared `.git` before each of its git
@@ -99,8 +102,10 @@ the shipped one. The others use a stand-in for Docker, or do not need it.
   still there, but comes too late to prevent it. If you do not trust the agents, do not make or remove a sandbox while
   another one of the same repository runs, or give each agent its own clone. Git you run yourself does not look at all.
 - **History.** Refs and objects of the repository are writable, because committing needs them. An agent can delete or
-  rewrite branches. Run against a separate clone to protect them. A clone made from a path on the same machine shares its
-  object files with the original through hard links, so make it with `git clone --no-hardlinks`.
+  rewrite branches, and damage or replace the files that hold commits. The check for unmerged work reads the same refs
+  and objects, so an agent that sets out to mislead it can. Run against a separate clone to protect them. A clone made
+  from a path on the same machine shares its object files with the original through hard links, so make it with
+  `git clone --no-hardlinks`.
 - **What the agent is given.** It can read and send away the workspace, the repository's history and git settings
   (including a password in a remote's URL), seeded secrets, your plugins and skills, your Claude login and, with
   `--with-github-auth`, your `gh` token with all its scopes. The network is open unless you pass `--network none`.
@@ -133,7 +138,11 @@ packed refs and the like. Everything else is treated as yours:
 - What is not there cannot be mounted over without creating it, and git reacts to some names even when they are empty.
   So the tool notes the names before a run. When the run ends, and before each git command it makes itself, it stops and
   names whatever is new, and any link. The note is a file in `runs/<id>/`, so the check still happens if the run was
-  killed. It is deleted when a run ends with nothing found and nothing else uses the sandbox.
+  killed. It is deleted when a run ends with nothing found, Docker answers and nothing else uses the sandbox. Removing the
+  sandbox deletes it too, but only once nothing of the sandbox can still write. `rm --force` therefore stops its
+  containers before it looks. If Docker does not answer, a container cannot be stopped, or a command that started one has
+  not ended, `rm --force` still deletes the worktree and the branch, says why, and keeps the note and `run.json`. A later
+  `rm` checks again and deletes them.
 
 The names git writes stay writable, so the tool looks inside them (`locate` in `hostgit.py`). This happens at the same
 moments, with or without a note, and for all of them, not only for the paths one command uses. It takes about 35 ms with
@@ -144,11 +153,22 @@ moments, with or without a note, and for all of them, not only for the paths one
   The one that `git clone --shared` makes was there before, and keeps working
 - `reftable/tables.list`, if a name in it is a path. Git opens and deletes the files it lists
 
+It also stops at a file it has to read there that is over 1 MB, and at anything it cannot look into, such as a path that
+is too long.
+
+Git's own folder for each worktree, `.git/worktrees/<id>/`, is writable for that sandbox, so it can hold the same things.
+The tool looks through all of these folders before it makes a worktree or deletes a branch, because git then reads all of
+them, and through a sandbox's own folder before git works in it. It stops at the same kinds of files, except that it
+leaves sockets alone: git's file monitor has one there, and git cannot open a socket as a file. The error names the
+sandbox. `rm --force` on that sandbox deletes the folder without git reading it. Until then no sandbox of the repository
+can be made, and removing another one stops at its branch, after its files are gone. Run that removal again afterwards.
+
 An index over several packs (`multi-pack-index`) also holds file names that git does not check. The tool's git does not
-use it, and reads the index each pack has of its own. We read git's source for other files that name a place, and found
-none among the names git writes: refs, packed refs, `shallow`, commit graphs and logs hold ids, ref names and text, and
-git refuses a ref name with `..` in it. `rr-cache`, `lost-found` and `lfs` are not read by the commands the tool runs, but
-your own git may write there, so they are looked through as well.
+use it, and reads the index each pack has of its own. Nor does it use commit graphs or replace refs (`refs/replace/`),
+which can make git see other parents for a commit than it has, and so hide unmerged work. We read git's source for other
+files that name a place, and found none among the names git writes: refs, packed refs, `shallow`, commit graphs and logs
+hold ids, ref names and text, and git refuses a ref name with `..` in it. `rr-cache`, `lost-found` and `lfs` are not
+read by the commands the tool runs, but your own git may write there, so they are looked through as well.
 
 The state of an agent's own rebase, merge or bisect is in `.git/worktrees/<id>/`, so ordinary work raises no alarm
 (`test_an_ordinary_session_raises_no_alarm`). Nor does work you finish in the main checkout during a run
@@ -197,10 +217,12 @@ So is the setting that keeps `git gc` from writing `.git/info/refs`, a file only
 files over HTTP.
 
 **No filter runs on the host, git-lfs and git-crypt included.** A filter named in your settings can be a script in the
-worktree. An installed one is no safer: git-lfs follows links and reads settings that an agent can leave for it. So files
-that need a filter are left as git stores them, a git-lfs file as its pointer. The tool says so when it makes a sandbox.
-Once such files are fetched inside, they can look changed, and removal then needs `--force`. Turning filters off needs
-git 2.31, and an older one is refused.
+worktree. An installed one is no safer: git-lfs follows links and reads settings that an agent can leave for it. So
+files that need a filter are left as git stores them, a git-lfs file as its pointer. The tool says so when it makes a
+sandbox. Once such files are fetched inside, they can look changed, and removal then needs `--force`. Turning filters
+off needs git 2.31, and an older one is refused. Settings can name a filter for some branches or folders only
+(`includeIf`). So the worktree is made without files first, git is asked for the filters that hold in it, and then its
+files are checked out. If that fails, the worktree and its branch are deleted.
 
 **No sparse checkout.** Git copies the list of paths to the new worktree through whatever link an agent left in its
 place, so a sandbox always gets all tracked files.
@@ -209,19 +231,25 @@ place, so a sandbox always gets all tracked files.
 Removal needs it alone, so `clean` cannot delete a sandbox that is being prepared. The kernel drops the lock when its
 holder dies.
 
-**Removal deletes the folders itself.** The worktree goes first, then git's record of it in `.git/worktrees/<id>`, locked
-or damaged or not. `git worktree remove` would first read what the agent left there. Only the branch is left to git.
-Folders without write permission are made writable, and no link is followed. Nothing is pruned, since another worktree may
-be on a disk that is not plugged in. Commits that were checked out and that no branch holds are named, but do not stop
-removal: amending and rebasing leave the same traces. If the source is no longer a repository git can use, `rm --force`
-deletes the sandbox, says so, and leaves the source as it is.
+**Removal deletes the folders itself.** The worktree goes first, then git's record of it in `.git/worktrees/<id>`,
+locked or damaged or not. `git worktree remove` would first read what the agent left there. Only the branch is left to
+git. Folders without write permission are made writable, no link is followed, and no folder is too deep. Nothing is
+pruned, since another worktree may be on a disk that is not plugged in. Commits that were checked out and that no branch
+holds are named, but do not stop removal: amending and rebasing leave the same traces. If the source is no longer a
+repository git can use, `rm --force` deletes the sandbox, says so, and leaves the source as it is.
 
 **Git has five minutes to answer.** A file it waits on would otherwise hang the tool. No answer is an error and never
 means that there is nothing to lose. Making a worktree has no limit, since a large checkout can take longer, so the
 tool looks for named pipes in the state of the other worktrees first.
 
+**A repository inside a sandbox counts as work.** Git is not run in it, because its settings are the agent's, so the tool
+cannot tell whether it holds anything new. `git status` names one in an untracked folder. The tool looks for a `.git` in
+every folder that has tracked files, where `git status` is silent, and for content in a submodule's folder. A submodule
+that was never fetched is not work, and nor is a repository in a folder that git ignores. A staged change of a submodule
+is work, and is found by comparing the index with the commit.
+
 **One sandbox that cannot be checked does not stop `clean`.** It is kept and named with the reason, the others are dealt
-with, and the exit code is 1.
+with, and the exit code is 1. What is wrong in a shared `.git` stops every sandbox of that repository.
 
 **Declared mounts use `--mount`.** `-v` creates a missing source as an empty folder, which would hide a wrong path. Only
 the package caches, the workspace and the credentials use `-v`.
@@ -230,10 +258,12 @@ the package caches, the workspace and the credentials use `-v`.
 container and the system for the launcher, and `status --reconcile` corrects the record unless it changed in the meantime.
 
 **Seeded files are refreshed, but the run's changes win.** A key rotated on the host reaches the sandbox at its next
-start. The digest of each copy is kept outside the worktree, so a file the run changed is recognised, kept and named.
+start. The digest and size of each copy are kept outside the worktree, so a file the run changed is recognised, kept and
+named. A file of another size is not read.
 
 **Plugins at their host paths.** Claude Code's registries hold absolute paths, so the folders are mounted read-only at
-those paths. The registries are copied, so the sandbox cannot change the host's.
+those paths. The registries are copied, so the sandbox cannot change the host's. If the sandbox's own `settings.json` is a
+link, over 1 MB or not a JSON object, a warning names it and the plugins stay as they were.
 
 **A mistake in the settings stops the tool.** An ignored typo could drop `"network": "none"`. A file that cannot be read,
 an unknown name or a value of the wrong kind is therefore an error, and `config set` does not write over a file it could
@@ -272,7 +302,8 @@ settings. The tool says so and changes nothing, because the home also holds the 
 - A sandbox that an old version made from inside another sandbox's workspace is never inspected with git. `rm --force`
   deletes its folder and record, and leaves its branch in the repository.
 - A repository with links inside `.git` of its own, for example a shared `rr-cache` or refs made with
-  `core.preferSymlinkRefs`, is refused.
+  `core.preferSymlinkRefs`, is refused. Links in `.git/worktrees/` count, also in the folder of a worktree you made.
+- If you use `git replace`, a new sandbox gets the files of the original commit, not of its replacement.
 - `rm` finds commits that no branch holds through the log of the worktree's `HEAD`. It does not name one that only a ref
   under `refs/worktree/` holds once that log has expired.
 - A file marked `skip-worktree` or `assume-unchanged` counts as unsaved work even if it was not edited.

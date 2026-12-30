@@ -39,9 +39,10 @@ def enabled(cfg):
 
 def _load(path):
     try:
-        return json.loads(pathlib.Path(path).read_text())
+        data = json.loads(pathlib.Path(path).read_text())
     except (OSError, ValueError):
         return {}
+    return data if isinstance(data, dict) else {}
 
 
 def _install_dirs():
@@ -90,8 +91,9 @@ def sync(home, cfg):
     """Copy the registries and merge enabledPlugins into the sandbox settings.
 
     Returns the list of plugin names enabled, for disclosure. Idempotent.
-    A link or a special file where one of these files goes is left alone: the
-    sandbox starts with its plugins as they were, and a warning names the path.
+    A link or a special file where one of these files goes is left alone, and so
+    are settings that are not an object: the sandbox starts with its plugins as
+    they were, and a warning names the path.
     """
     if not enabled(cfg) or not (HOST_PLUGINS / "installed_plugins.json").is_file():
         return []
@@ -110,9 +112,12 @@ def _write(claude):
     try:
         with safefs.open_beneath(claude, "settings.json") as f:
             mode = _mode(f)
-            settings = json.load(f)
-    except (FileNotFoundError, ValueError):
+        settings = json.loads(safefs.read_beneath(claude, "settings.json"))
+    except (FileNotFoundError, ValueError, RecursionError):
         pass
+    if not (isinstance(settings, dict) and isinstance(settings.get("enabledPlugins") or {}, dict)):
+        raise safefs.Refused(f"{claude / 'settings.json'} does not hold settings: it, and "
+                             "enabledPlugins in it, must be JSON objects")
     for name in REGISTRIES:
         try:
             safefs.open_beneath(claude, f"plugins/{name}").close()

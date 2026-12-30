@@ -6,6 +6,8 @@ import re
 import subprocess
 import time
 
+from agent_sandbox import config
+
 # CHOWN, DAC_OVERRIDE, FOWNER, FSETID, SETGID, SETUID: bits 0, 1, 3, 4, 6, 7.
 SIX_CAPABILITIES = "00000000000000db"
 
@@ -133,6 +135,49 @@ def test_what_would_lead_git_elsewhere_is_named_and_read_only_folders_are_remove
     (sandbox,) = (host.home / "agent-sandbox" / "worktrees").iterdir()
     p = host.tool("rm", sandbox.name, "--force")
     assert p.returncode == 0 and not sandbox.exists(), p.stderr
+
+
+def test_what_an_agent_leaves_in_its_own_git_folder_is_named_and_removable(host):
+    git = host.repo / ".git"
+    flags = ("--image", host.image, "--cpus", "1", "--memory", "512m", "--timeout", "2m")
+    result, out = host.run("""
+        cd /workspace
+        admin=$(git rev-parse --absolute-git-dir)
+        mkfifo "$admin/pipe" && ln -sf pipe "$admin/HEAD" && echo planted""")
+    assert "planted" in out
+    sandbox = result["sandbox_id"]
+    for command in (("run", str(host.repo), "--new", *flags, "--", "true"), ("rm", sandbox)):
+        p = host.tool(*command)
+        assert p.returncode == 1 and str(git / "worktrees" / sandbox / "HEAD") in p.stderr, p.stderr
+        assert f"agent-sandbox rm {sandbox} --force" in p.stderr
+    p = host.tool("rm", sandbox, "--force")
+    assert p.returncode == 0, p.stderr
+    assert not (git / "worktrees" / sandbox).exists()
+    p = host.tool("run", str(host.repo), "--new", *flags, "--", "true")
+    assert p.returncode == 0, p.stderr
+
+
+def test_a_forced_rm_stops_the_container(host):
+    p = host.start("run", str(host.repo), "--new", "--image", host.image, "--cpus", "1",
+                   "--memory", "512m", "--timeout", "2m", "--",
+                   "bash", "-c", "touch /workspace/started; sleep 100")
+    started = []
+    while not started and p.poll() is None:             # --timeout ends a run that hangs
+        time.sleep(0.1)
+        started = list(host.home.glob("agent-sandbox/worktrees/*/started"))
+    assert started, p.communicate()
+    sandbox = started[0].parent
+    removed = host.tool("rm", sandbox.name, "--force")
+    out, err = p.communicate()
+    assert removed.returncode == 0 and "stopping agent-sandbox-" in removed.stderr, removed.stderr
+    assert "could not be stopped" not in removed.stderr
+    assert not sandbox.exists() and p.returncode != 0, out + err
+    left = subprocess.run(["docker", "ps", "-a", "-q", "--filter",
+                           f"label=agent-sandbox.id={sandbox.name}"],
+                          env=config.docker_env(), check=True, capture_output=True, text=True)
+    assert left.stdout == ""
+    # Nothing was left in the repository, so the list of what was there is gone.
+    assert not list(host.home.glob("agent-sandbox/runs/*/git-entries.json"))
 
 
 def test_nothing_the_agent_plants_runs_when_the_host_cleans_up(host):

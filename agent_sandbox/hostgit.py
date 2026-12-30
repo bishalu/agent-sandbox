@@ -18,6 +18,8 @@ since that would create it on the host.
 What git writes there can still send git elsewhere: through a link, or through
 one of the few files that name another place. So every call first looks through
 all of it (`locate`), rather than at the paths that one call is known to use.
+Its own folder for each worktree is looked through when a call reads it
+(`check_worktrees`).
 
 Copied workspaces have no git directory of ours, so git never runs in them.
 """
@@ -38,9 +40,10 @@ from .errors import RepoError
 # No file monitor and no hooks: the user's settings can name a relative path for
 # either, which would resolve inside the worktree. No index over several packs:
 # it names the packs to read, and git takes any path there. Each pack has an
-# index of its own as well, so nothing is missed.
+# index of its own as well, so nothing is missed. No commit graph: git believes
+# the parents it gives, and an agent can write it.
 NOTHING_EXTRA = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
-                 "-c", "core.multiPackIndex=false")
+                 "-c", "core.multiPackIndex=false", "-c", "core.commitGraph=false")
 
 # Long enough for a large repository on a slow disk. An agent can leave a file
 # that git would wait on for ever.
@@ -55,6 +58,7 @@ SHARED = ("objects", "refs", "logs", "packed-refs", "packed-refs.new", "reftable
 MAIN_CHECKOUT = ("COMMIT_EDITMSG", "EDIT_DESCRIPTION", "NOTES_EDITMSG", "TAG_EDITMSG",
                  "FETCH_HEAD", "ORIG_HEAD", "AUTO_MERGE", "REBASE_HEAD")
 ALTERNATES = "objects/info/alternates"      # other repositories to read objects from
+TABLES = "reftable/tables.list"             # the files that hold the refs, in one format of them
 
 # In a sandbox's run directory while it may be running: the names that were at
 # the top of the shared directory before, and the content of ALTERNATES.
@@ -68,6 +72,7 @@ def git(*args, limited=True, **env):
     Unless not `limited`, raises when git takes longer than TIMEOUT, so that no
     answer is never taken for an empty one."""
     clean = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    clean["GIT_NO_REPLACE_OBJECTS"] = "1"       # a ref an agent makes can stand in for a commit
     clean["PATH"] = os.pathsep.join(filter(os.path.isabs, os.get_exec_path())) or os.defpath
     _require_version(shutil.which("git", path=clean["PATH"]))
     try:
@@ -125,11 +130,14 @@ def locate(root):
     """
     refuse_sandbox_workspace(root)
     root = pathlib.Path(root).resolve()
-    git_dir = common = (root / ".git").resolve()
-    if git_dir.is_file():                       # a submodule or a linked worktree
-        git_dir = common = _follow(root, git_dir, "gitdir:")
-        if (git_dir / "commondir").is_file():
-            common = _follow(git_dir, git_dir / "commondir")
+    try:
+        git_dir = common = (root / ".git").resolve()
+        if git_dir.is_file():                   # a submodule or a linked worktree
+            git_dir = common = _follow(root, git_dir, "gitdir:")
+            if (git_dir / "commondir").is_file():
+                common = _follow(git_dir, git_dir / "commondir")
+    except OSError as e:
+        raise _unchecked(root / ".git", e) from e
     now = entries(common)
     _refuse_unexpected(root, common, now)
     _refuse_elsewhere(common, now)
@@ -147,6 +155,11 @@ def _kind(entry):
     return "other" if os.path.lexists(entry.path) else None
 
 
+def _unchecked(path, e):
+    return RepoError(f"{path} could not be checked: {e}",
+                     "See what it is, and make it a readable file or folder, or delete it.")
+
+
 def entries(common):
     """{name: its kind} at the top of the shared directory."""
     try:
@@ -154,6 +167,8 @@ def entries(common):
             return {entry.name: kind for entry in found if (kind := _kind(entry))}
     except (FileNotFoundError, NotADirectoryError):
         return {}
+    except OSError as e:
+        raise _unchecked(common, e) from e
 
 
 def _odd_beneath(top):
@@ -172,7 +187,7 @@ def _odd_beneath(top):
                         yield entry.path
         except (FileNotFoundError, NotADirectoryError):     # git has just deleted it
             continue
-        except PermissionError:
+        except OSError:                         # no permission, or too long a path
             yield folder
 
 
@@ -196,32 +211,59 @@ def _refuse_elsewhere(common, now):
         )
     if "reftable" in now:
         # Git opens and deletes the files listed here without checking their names.
-        tables = common / "reftable" / "tables.list"
-        if "/" in (_read(common, "reftable/tables.list") or ""):
-            raise RepoError(f"{tables} names files outside its folder. A sandboxed agent can "
-                            "write to it",
+        if _lists_a_path(common, TABLES):
+            raise RepoError(f"{common / TABLES} names files outside its folder. A sandboxed agent "
+                            "can write to it",
                             "Do not use git in this repository before you have restored the file.")
+
+
+def _lists_a_path(common, tables):
+    return "/" in (_read(common, tables) or "")
 
 
 def _some_paths(paths, limit=5):
     # repr, because an agent can choose the name and this reaches a terminal.
-    return ", ".join(map(repr, paths[:limit])) + (
+    return ", ".join(repr(path if len(path) < 500 else path[:500] + "...")
+                     for path in paths[:limit]) + (
         f" and {len(paths) - limit} more" if len(paths) > limit else "")
 
 
-def refuse_pipes(root):
-    """Call before making a worktree, which has no time limit: git then reads
-    the state of every other one, and would wait on a named pipe there."""
-    _, common = locate(root)
-    pipes = [path for path in _odd_beneath(common / "worktrees") if _is_pipe(path)]
-    if pipes:
-        raise RepoError(f"a named pipe, which git would wait on: {_some_paths(sorted(pipes))}",
-                        "Git never makes one. Delete it.")
+def check_worktrees(root, only=None):
+    """Stop at anything in git's own folders for the worktrees, or for the one
+    named, that would lead git elsewhere or make it wait. To be called before
+    git reads them: it reads all of them to make a worktree or delete a branch.
+    """
+    _check_worktrees(locate(root)[1], only)
 
 
-def _is_pipe(path):
+def _check_worktrees(common, only=None):
+    top = common / "worktrees"
+    for name, kind in sorted(entries(top).items()):
+        if only not in (None, name):
+            continue
+        # Git's file monitor has a socket there, and git cannot open one as a file.
+        odd = [str(top / name)] if kind == "link" else [
+            path for path in _odd_beneath(top / name) if not _is_socket(path)]
+        tables = f"worktrees/{name}/{TABLES}"
+        if not odd and _lists_a_path(common, tables):
+            odd = [str(common / tables)]
+        if not odd:
+            continue
+        sandbox = (config.RUNS / name).is_dir()
+        raise RepoError(
+            f"git cannot safely read its own folder for the {'sandbox' if sandbox else 'worktree'} "
+            f"{name!r}, because of {_some_paths(sorted(odd))}. Only plain files and readable "
+            "folders belong there, and no list of tables with a path in it. A sandboxed agent can "
+            "change that folder",
+            f"Copy what you need from {config.WORKTREES / name}, then delete that sandbox:\n"
+            f"  agent-sandbox rm {shlex.quote(name)} --force" if sandbox else
+            "See what it is. If you did not make it, delete it and restore what it replaced.",
+        )
+
+
+def _is_socket(path):
     try:
-        return stat.S_ISFIFO(os.lstat(path).st_mode)
+        return stat.S_ISSOCK(os.lstat(path).st_mode)
     except OSError:
         return False
 
@@ -229,13 +271,11 @@ def _is_pipe(path):
 def _read(common, rel):
     """The text of a file in the shared directory, or None when there is none."""
     try:
-        with safefs.open_beneath(common, rel) as f:
-            return os.fsdecode(f.read())
+        return os.fsdecode(safefs.read_beneath(common, rel))
     except FileNotFoundError:
         return None
     except OSError as e:
-        raise RepoError(f"{common / rel} could not be checked: {e}",
-                        "See what it is, and make it a readable file or delete it.") from e
+        raise _unchecked(common / rel, e) from e
 
 
 def note_entries(sandbox_id, common, names):
@@ -347,11 +387,17 @@ def run(root, *args, limited=True):
     return _call(root, git_dir, common, *args, limited=limited)
 
 
-def run_in_worktree(path, root, *args):
+def run_in_worktree(path, root, *args, limited=True):
     """git on the sandbox worktree at `path`, made from the repository at `root`."""
+    git_dir, common = _locate_worktree(path, root)
+    return _call(path, git_dir, common, *args, limited=limited, GIT_OPTIONAL_LOCKS="0")
+
+
+def _locate_worktree(path, root):
     _, common = locate(root)
-    return _call(path, common / "worktrees" / pathlib.Path(path).resolve().name, common, *args,
-                 GIT_OPTIONAL_LOCKS="0")
+    name = pathlib.Path(path).resolve().name
+    _check_worktrees(common, name)
+    return common / "worktrees" / name, common
 
 
 def _call(tree, git_dir, common, *args, limited=True, **env):
@@ -390,8 +436,8 @@ def _commands_off(commands):
     return env
 
 
-def filters(root):
-    """Names of the filters the user has configured."""
-    git_dir, common = locate(root)
-    where = {"GIT_DIR": git_dir, "GIT_COMMON_DIR": common, "GIT_WORK_TREE": root}
-    return [name for section, name in _commands(root, where) if section == "filter"]
+def filters(path, root):
+    """Names of the filters the user has configured for the worktree at `path`."""
+    git_dir, common = _locate_worktree(path, root)
+    where = {"GIT_DIR": git_dir, "GIT_COMMON_DIR": common, "GIT_WORK_TREE": path}
+    return [name for section, name in _commands(path, where) if section == "filter"]

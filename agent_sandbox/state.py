@@ -217,11 +217,12 @@ def derive_record(record, container_exists, pid_alive, now=None,
 
 
 # ---------------------------------------------------------------- in use
-def containers():
+def containers(running=False):
     """{container name: sandbox id} of every container with this tool's label,
-    in one docker call; None when Docker does not answer."""
+    or of those `running`, in one docker call; None when Docker does not answer."""
     try:
-        p = config.run_docker(["ps", "-a", "--filter", f"label={config.LABEL_MANAGED}=true",
+        p = config.run_docker(["ps", *([] if running else ["-a"]), "--filter",
+                               f"label={config.LABEL_MANAGED}=true",
                                "--format", '{{.Names}}\t{{.Label "%s"}}' % config.LABEL_ID])
     except OSError:                # no docker program
         return None

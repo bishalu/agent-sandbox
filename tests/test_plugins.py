@@ -109,3 +109,20 @@ def test_a_pipe_in_place_of_the_settings_does_not_stop_the_start(host, claude, c
     assert sync(claude) == []
     (warning,) = capfd.readouterr().err.splitlines()
     assert "warning" in warning and str(claude / "settings.json") in warning
+
+
+@pytest.mark.parametrize("text", ["[]", "null", '"x"', "1", '{"enabledPlugins": ["a@m"]}',
+                                  '{"x": "' + "x" * (1 << 20) + '"}'],
+                         ids=["list", "null", "string", "number", "list of plugins", "huge"])
+def test_settings_that_are_no_object_are_named_and_left_alone(host, claude, capfd, text):
+    (claude / "settings.json").write_text(text)
+    before = tree(claude)
+    assert sync(claude) == []
+    (warning,) = capfd.readouterr().err.splitlines()
+    assert "warning" in warning and str(claude / "settings.json") in warning
+    assert tree(claude) == before
+
+
+def test_host_settings_that_are_no_object_enable_nothing(host, claude):
+    (host / "settings.json").write_text("[]")
+    assert sync(claude) == ["own@m"]

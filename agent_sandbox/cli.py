@@ -768,8 +768,8 @@ def build_parser():
     sp = sub.add_parser("rm", help="remove a sandbox workspace")
     sp.add_argument("sandbox_id")
     sp.add_argument("--force", action="store_true",
-                    help="remove it even if it is in use or holds uncommitted "
-                         "changes or unmerged commits")
+                    help="remove it even if it is in use, after stopping its containers, "
+                         "or holds uncommitted changes or unmerged commits")
 
     sp = sub.add_parser("clean", help="sweep old sandboxes / docker junk")
     sp.add_argument("--older-than", type=int, default=14, metavar="DAYS")

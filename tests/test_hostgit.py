@@ -9,6 +9,8 @@ import pathlib
 import re
 import shlex
 import shutil
+import signal
+import socket
 import subprocess
 
 import pytest
@@ -17,7 +19,7 @@ from agent_sandbox import (admission, agent_home, cli, config, gitdir, hostgit, 
                            worktree)
 from agent_sandbox.backend import SandboxResult
 from agent_sandbox.docker_backend import LocalDockerBackend
-from agent_sandbox.errors import RepoError
+from agent_sandbox.errors import RepoError, WorktreeError
 from agent_sandbox.metadata import RunRecord
 
 REAL_RUN = LocalDockerBackend.run
@@ -73,6 +75,18 @@ def repo(user):
     _git(root, "add", ".")
     _git(root, "commit", "-qm", "init")
     return root
+
+
+@pytest.fixture
+def no_hang():
+    """Waiting on a pipe fails the test instead of stopping the suite."""
+    def hung(signum, frame):
+        pytest.fail("still waiting after 20 s")
+    before = signal.signal(signal.SIGALRM, hung)
+    signal.alarm(20)
+    yield
+    signal.alarm(0)
+    signal.signal(signal.SIGALRM, before)
 
 
 def _record(ws):
@@ -821,6 +835,52 @@ def test_a_script_the_users_settings_name_runs_for_no_sandbox(repo, marker, sett
     assert not marker.exists()                   # on removal
 
 
+@pytest.mark.parametrize("condition", ["onbranch:agent-sandbox/**", "gitdir:**/worktrees/**"])
+def test_a_filter_the_settings_name_for_sandboxes_only_does_not_run(
+        user, repo, marker, capfd, condition):
+    """It is in no setting that git shows before the worktree exists."""
+    (repo / ".gitattributes").write_text("tracked filter=x\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "attributes")
+    (user / "included").write_text(f"[filter \"x\"]\n\tsmudge = touch '{marker}'; cat\n")
+    with open(user / ".gitconfig", "a") as f:
+        f.write(f'[includeIf "{condition}"]\n\tpath = {user}/included\n')
+    ws = worktree.create(repo, sandbox_id="src-00000003")
+    assert not marker.exists()
+    assert (ws.path / "tracked").read_text() == "1\n"
+    assert "not run for a sandbox's files" in capfd.readouterr().err
+    assert not worktree.has_uncommitted_work(ws)
+
+
+def test_a_sandbox_of_a_sparse_checkout_gets_all_files(repo):
+    for folder in ("a", "b"):
+        (repo / folder).mkdir()
+        (repo / folder / "f").write_text("x\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "folders")
+    _git(repo, "sparse-checkout", "set", "--cone", "a")
+    assert not (repo / "b").exists()
+    ws = worktree.create(repo, sandbox_id="src-00000003")
+    assert (ws.path / "a" / "f").exists() and (ws.path / "b" / "f").exists()
+    assert worktree.unsaved_work(ws) == []
+
+
+@pytest.mark.parametrize("failure", ["git", "Ctrl-C"])
+def test_a_checkout_that_fails_leaves_nothing_behind(repo, monkeypatch, failure):
+    if failure == "git":
+        blob = _git(repo, "rev-parse", "HEAD:tracked").strip()
+        (repo / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+    else:
+        def interrupted(*args, **kw):
+            raise KeyboardInterrupt
+        monkeypatch.setattr(hostgit, "run_in_worktree", interrupted)
+    with pytest.raises(WorktreeError if failure == "git" else KeyboardInterrupt):
+        worktree.create(repo, sandbox_id="src-00000003")
+    assert list(config.WORKTREES.iterdir()) == []
+    assert not (repo / ".git" / "worktrees").exists()
+    assert _git(repo, "branch", "--format=%(refname:short)") == "main\n"
+
+
 @pytest.mark.parametrize("name", ["GIT_DIR", "GIT_INDEX_FILE", "GIT_CONFIG_PARAMETERS"])
 def test_no_git_variable_of_the_caller_reaches_git(monkeypatch, name):
     monkeypatch.setenv(name, "anything")
@@ -829,7 +889,8 @@ def test_no_git_variable_of_the_caller_reaches_git(monkeypatch, name):
                         or subprocess.CompletedProcess(args, 0, "git version 2.50.1", ""))
     monkeypatch.setattr(hostgit, "_require_version", lambda program: None, raising=False)
     hostgit.git("status", GIT_WORK_TREE="given")
-    assert {k: v for k, v in seen[-1].items() if k.startswith("GIT_")} == {"GIT_WORK_TREE": "given"}
+    assert {k: v for k, v in seen[-1].items() if k.startswith("GIT_")} == {
+        "GIT_WORK_TREE": "given", "GIT_NO_REPLACE_OBJECTS": "1"}
 
 
 @pytest.mark.parametrize("redirected", [".git", "commondir"])
@@ -864,14 +925,130 @@ def test_new_worktrees_get_absolute_pointers(repo, ws):
     assert (other.path / ".git").read_text() == f"gitdir: {_admin(repo, other)}\n"
 
 
-def test_a_pipe_in_another_worktrees_state_stops_a_new_one(repo, ws, launched, capfd):
-    """Making a worktree reads it and has no time limit."""
-    head = _admin(repo, ws) / "HEAD"
-    head.unlink()
-    os.mkfifo(head)
-    with pytest.raises(RepoError, match="named pipe"):
-        worktree.create(repo, sandbox_id="src-00000002")
-    assert not (config.WORKTREES / "src-00000002").exists()
+def _replace(path, make):
+    path.parent.mkdir(exist_ok=True)
+    path.unlink(missing_ok=True)
+    make(path)
+
+
+# What an agent can leave in its own part of `.git/worktrees`, and where.
+ODD_STATE = {
+    "pipe": ("HEAD", os.mkfifo),
+    "link to a pipe": ("HEAD", lambda path: (os.mkfifo(path.with_name("p")), path.symlink_to("p"))),
+    "link to a device": ("HEAD", lambda path: path.symlink_to("/dev/zero")),
+    "linked log": ("logs/HEAD", lambda path: path.symlink_to("/dev/zero")),
+    "linked index": ("index", lambda path: path.symlink_to("/dev/null")),
+    "unreadable": ("rebase-merge", lambda path: path.mkdir(0o300)),
+    "table list": ("reftable/tables.list", lambda path: path.write_text("../../../elsewhere\n")),
+}
+
+
+@pytest.fixture(params=ODD_STATE)
+def odd(request, repo, ws, no_hang):
+    """The path of something in a sandbox's own git folder that git must not read."""
+    name, make = ODD_STATE[request.param]
+    path = _admin(repo, ws) / name
+    _replace(path, make)
+    yield path
+    if path.is_dir():
+        path.chmod(0o700)                       # or pytest could not delete it
+
+
+def test_a_damaged_sandbox_is_named_and_can_still_be_removed(odd, repo, ws, launched, capfd):
+    """Git reads the state of every worktree to make one, with no time limit."""
+    for command in ([str(repo), "--new", "--", "true"], ["rm", ws.sandbox_id]):
+        assert cli.main(command) == 1
+        err = capfd.readouterr().err
+        assert f"sandbox {ws.sandbox_id!r}" in err and str(odd) in err
+        assert f"agent-sandbox rm {ws.sandbox_id} --force" in err
+        assert [p.name for p in config.WORKTREES.iterdir()] == [ws.sandbox_id]
+    assert cli.main(["rm", ws.sandbox_id, "--force"]) == 0
+    assert not ws.path.exists() and not _admin(repo, ws).exists()
+    assert cli.main([str(repo), "--new", "--", "true"]) == 0
+
+
+def test_a_damaged_sandbox_whose_files_are_gone_is_named_too(odd, repo, ws, capfd):
+    ws.path.rename(ws.path.with_name("moved"))
+    assert cli.main(["rm", ws.sandbox_id]) == 1
+    assert str(odd) in capfd.readouterr().err
+
+
+def test_a_damaged_sandbox_is_named_when_another_one_is_removed(odd, repo, ws, launched, capfd):
+    """Git reads the state of every worktree to delete a branch as well."""
+    other = _record(worktree.Workspace("src-00000002", config.WORKTREES / "src-00000002",
+                                       "worktree", repo=repo, branch="agent-sandbox/src-00000002"))
+    _git(repo, "branch", other.branch)
+    assert cli.main(["rm", other.sandbox_id]) == 1
+    err = capfd.readouterr().err
+    assert f"{other.branch} was not deleted" in err and str(odd) in err
+    assert cli.main(["rm", ws.sandbox_id, "--force"]) == 0
+    assert cli.main(["rm", other.sandbox_id]) == 0
+    assert _git(repo, "branch", "--format=%(refname:short)") == "main\n"
+
+
+def test_no_index_of_another_repository_is_read(repo, ws, private):
+    _replace(_admin(repo, ws) / "index", lambda path: path.symlink_to(private / ".git" / "index"))
+    with pytest.raises(RepoError, match="index"):
+        hostgit.run_in_worktree(ws.path, repo, "ls-files")
+
+
+def test_the_socket_of_gits_file_monitor_is_no_damage(repo, ws, launched, monkeypatch):
+    with monkeypatch.context() as m, socket.socket(socket.AF_UNIX) as s:
+        m.chdir(_admin(repo, ws))                   # a socket's path must be short
+        s.bind("fsmonitor--daemon.ipc")
+    assert cli.main([str(repo), "--new", "--", "true"]) == 0
+    assert cli.main(["rm", ws.sandbox_id]) == 0
+
+
+def test_a_repository_with_reftables_works(user, launched):
+    root = user / "tables"
+    if subprocess.run(["git", "init", "-q", "-b", "main", "--ref-format=reftable", str(root)],
+                      capture_output=True).returncode:
+        pytest.skip("this git has no reftable format")
+    _git(root, "commit", "-q", "--allow-empty", "-m", "init")
+    for _ in range(2):
+        assert cli.main([str(root), "--new", "--", "true"]) == 0
+    for sandbox in list(config.WORKTREES.iterdir()):
+        assert (root / ".git" / "worktrees" / sandbox.name / hostgit.TABLES).is_file()
+        assert cli.main(["rm", sandbox.name]) == 0
+
+
+@pytest.mark.parametrize("where", ["objects", "worktrees/src-00000001"])
+def test_a_path_too_long_to_look_into_is_an_ordinary_error(repo, ws, capfd, where):
+    fd = os.open(repo / ".git" / where, os.O_RDONLY)
+    for _ in range(30):
+        os.mkdir("d" * 200, dir_fd=fd)
+        below = os.open("d" * 200, os.O_RDONLY, dir_fd=fd)
+        os.close(fd)
+        fd = below
+    os.close(fd)
+    assert cli.main(["rm", ws.sandbox_id]) == 1
+    err = capfd.readouterr().err
+    assert str(repo / ".git" / where / "ddd") in err and len(err) < 2000
+
+
+@pytest.mark.parametrize("name", [hostgit.ALTERNATES, hostgit.TABLES,
+                                  f"worktrees/src-00000001/{hostgit.TABLES}"])
+def test_a_file_longer_than_git_makes_is_refused(repo, ws, launched, capfd, name):
+    def inside():
+        path = repo / ".git" / name
+        path.parent.mkdir(exist_ok=True)
+        with open(path, "wb") as f:
+            f.truncate(2 ** 21)
+    launched.inside = inside
+    cli.main(["enter", ws.sandbox_id, "--", "true"])
+    assert cli.main(["rm", ws.sandbox_id]) == 1
+    err = capfd.readouterr().err
+    assert name in err and "longer than" in err
+
+
+def test_a_git_directory_that_cannot_be_read_is_an_ordinary_error(repo, ws, capfd):
+    (repo / ".git").chmod(0o300)
+    try:
+        assert cli.main(["rm", ws.sandbox_id]) == 1
+    finally:
+        (repo / ".git").chmod(0o755)
+    assert f"{repo / '.git'} could not be checked" in capfd.readouterr().err
 
 
 def test_only_making_a_worktree_has_no_time_limit(repo, monkeypatch):
@@ -880,7 +1057,9 @@ def test_only_making_a_worktree_has_no_time_limit(repo, monkeypatch):
     monkeypatch.setattr(subprocess, "run",
                         lambda args, **kw: seen.append((args, kw.get("timeout"))) or real(args, **kw))
     worktree.create(repo, sandbox_id="src-00000002")
-    assert {"worktree" in args for args, limit in seen if limit is None and "-c" in args} == {True}
+    unlimited = [args for args, limit in seen if limit is None and "-c" in args]
+    assert ["worktree" in args for args in unlimited] == [True, False]
+    assert "reset" in unlimited[1]              # which puts the files there
     assert {limit for args, limit in seen if "rev-parse" in args} == {hostgit.TIMEOUT}
 
 

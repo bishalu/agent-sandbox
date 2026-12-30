@@ -111,12 +111,12 @@ agent-sandbox rm <id>
 | `agent-sandbox build` | Build the image |
 | `agent-sandbox config show` | Print the defaults with your settings file applied |
 
-`rm` refuses if the sandbox is in use, has uncommitted changes, or has commits that no other branch holds. `rm --force`
-deletes it anyway. `clean` keeps such sandboxes, and even `clean --force` keeps one that is in use. Files that git ignores
-do not count as work, so they are deleted without a warning. Files marked `skip-worktree` or `assume-unchanged` do count.
-A copied folder has no history to compare with, so it always needs `--force`.
-If a sandbox leaves commits that no branch holds, such as amended ones, `rm` prints their ids. If `clean` cannot check a
-sandbox, it keeps it, says why, goes on with the others and exits with 1.
+`rm` refuses if the sandbox is in use, has uncommitted changes, has another git repository inside it, or has commits
+that no other branch holds. `rm --force` stops its containers and deletes it anyway. `clean` keeps such sandboxes, and
+even `clean --force` keeps one that is in use. Files that git ignores do not count as work, so they are deleted without
+a warning. Files marked `skip-worktree` or `assume-unchanged` do count. A copied folder has no history to compare with,
+so it always needs `--force`. If a sandbox leaves commits that no branch holds, such as amended ones, `rm` prints their
+ids. If `clean` cannot check a sandbox, it keeps it, says why, goes on with the others and exits with 1.
 
 Useful flags for a run:
 
@@ -174,7 +174,7 @@ not need it. CI runs both.
 |---|---|
 | Your home directory, SSH keys and the Docker socket are not mounted | real: [test_container.py](tests/integration/test_container.py), [test_hardening.py](tests/test_hardening.py) |
 | Your checked-out files are not mounted. The worktree and the repository's `.git` are | [test_hardening.py](tests/test_hardening.py) |
-| Everything in the repository's `.git` that commits do not need, settings and hooks included, is read-only in the container | real: [test_container.py](tests/integration/test_container.py), [test_gitdir.py](tests/test_gitdir.py) |
+| Everything in the repository's `.git` that commits do not need, settings and hooks included, is read-only in the container, except files that your own git replaces during a run. See [Limits](#limits) | real: [test_container.py](tests/integration/test_container.py), [test_gitdir.py](tests/test_gitdir.py) |
 | The container has six Linux capabilities, the ones `apt` needs, and cannot gain more | real: [test_container.py](tests/integration/test_container.py) |
 | Memory, CPU and process limits are enforced, except with `--experimental-gvisor` | real: [test_container.py](tests/integration/test_container.py) |
 | A Docker daemon that runs as root is refused | [test_hardening.py](tests/test_hardening.py) |
@@ -200,11 +200,16 @@ not need it. CI runs both.
 - **Several agents in one repository.** The tool checks `.git` just before each git command. An agent still running in
   another sandbox of the same repository could change something right after that check, and so make the tool's git read or
   change files elsewhere. If you do not trust the agents, make and remove sandboxes while none of them runs.
+- **A sandbox with a damaged git folder.** If an agent leaves a link, a pipe or something unreadable in the sandbox's own
+  folder in `.git/worktrees/`, the tool names that sandbox and makes no new one for the repository until you run
+  `agent-sandbox rm <id> --force`. Copy what you need from its worktree first.
 - **Links of your own in `.git`.** The tool refuses such a repository. Put the real file or folder there.
 - **Settings you change while an agent runs.** `git config`, `git remote add` and `git push -u` replace `.git/config`, and
-  the new file may not be protected. Change settings when no sandbox of the repository is running.
+  the new file may not be protected. Change settings when no sandbox of the repository is running. `git add`, `git commit`
+  and `git switch` do the same to `.git/index` and `.git/HEAD`, which say what is staged and which branch you are on. Look
+  at `git status` before you commit, if you used git during a run.
 - **History.** Branches, tags and commits in the shared `.git` are writable, because committing needs that. An agent can
-  delete or rewrite them.
+  delete or rewrite them. One that sets out to can also make `rm` believe that unmerged work is on another branch.
 - **git-lfs, git-crypt and other filters** do not run for a sandbox's files. A git-lfs file is a small pointer until you
   fetch it inside the sandbox, and a git-crypt file stays encrypted.
 - **Submodules and linked worktrees.** Git does not work inside a sandbox made from one. The tool warns you at the start.
