@@ -34,7 +34,7 @@ REGISTRIES = ("installed_plugins.json", "known_marketplaces.json")
 
 
 def enabled(cfg):
-    return bool(config.resolve("mirror_plugins", None, cfg))
+    return config.as_bool(config.resolve("mirror_plugins", None, cfg))
 
 
 def _load(path):

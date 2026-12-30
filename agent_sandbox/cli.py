@@ -17,7 +17,7 @@ import sys
 from . import (admission, agent_home, cleanup, config, credentials, doctor,
                hostgit, memlog, plugins, image, mounts, resources, state, worktree)
 from .backend import SandboxSpec
-from .docker_backend import LocalDockerBackend
+from .docker_backend import LocalDockerBackend, check_network
 from .errors import AdmissionRefused, AdmissionTimeout, SandboxError, SandboxNotFound
 from .metadata import RunRecord
 
@@ -179,9 +179,9 @@ def cmd_enter(args, command):
 def _launch(args, command, open_workspace):
     """Run one container in the workspace `open_workspace` makes or reopens.
 
-    The only way `run` and `enter` start a container. Bad settings and a
-    Docker outage are found before `open_workspace` is called, so they leave
-    no worktree or branch behind.
+    The only way `run` and `enter` start a container. A bad settings file, a
+    Docker outage and a missing image are found before `open_workspace` is
+    called, so they leave no worktree or branch behind.
     """
     def say(line):
         if not args.json:
@@ -191,6 +191,7 @@ def _launch(args, command, open_workspace):
     cfg = config.load_config()
     mode = config.resolve("mode", args.mode, cfg)
     network = config.resolve("network", args.network, cfg)
+    check_network(network)
     img = config.resolve("image", args.image, cfg)
     res = resources.ResourceConfig(args.cpus, args.memory, args.pids_limit,
                                    args.timeout, cfg)
@@ -200,6 +201,11 @@ def _launch(args, command, open_workspace):
     backend = LocalDockerBackend(strict_caps=args.strict_caps,
                                  force_admission=args.force, wait=args.wait)
     backend.preflight()
+    image.ensure(img, quiet=bool(args.json), force=args.force_build)
+    # A command started from a terminal gets it, as a shell does. Otherwise its
+    # output is captured, so that a pipe or --json receives it.
+    interactive = not command or (not args.json and all(
+        s.isatty() for s in (sys.stdin, sys.stdout, sys.stderr)))
 
     ws = open_workspace()
     try:
@@ -209,7 +215,6 @@ def _launch(args, command, open_workspace):
         rec.update(repo=ws.repo, workspace=str(ws.path), workspace_kind=ws.kind,
                    branch=ws.branch, tags=tags).save()
 
-        image.ensure(img, quiet=bool(args.json), force=args.force_build)
         # Made once per sandbox; plugins and seeded files are refreshed each time.
         home = agent_home.ensure(ws.sandbox_id, cfg, img, quiet=bool(args.json))
         mirrored = plugins.sync(home, cfg)
@@ -264,7 +269,7 @@ def _launch(args, command, open_workspace):
             sandbox_id=ws.sandbox_id, workspace=ws, command=command,
             resources=res, mode=mode, network=network, image=img,
             credentials=creds, read_only_root=args.read_only_root,
-            experimental_gvisor=args.experimental_gvisor, record=rec,
+            experimental_gvisor=args.experimental_gvisor, interactive=interactive, record=rec,
             stream_output=not args.json, mounts=plan.mounts, env=plan.env,
         ))
     finally:
@@ -404,6 +409,8 @@ def cmd_rm(args):
 
 # ---------------------------------------------------------------- clean
 def cmd_clean(args):
+    if args.docker:
+        LocalDockerBackend().preflight()
     out = {}
     if not args.docker_only:
         res = cleanup.clean(args.older_than, force=args.force,
@@ -473,6 +480,7 @@ def cmd_doctor(args):
 # ---------------------------------------------------------------- build
 def cmd_build(args):
     try:
+        LocalDockerBackend().preflight()
         # No image build beside a running sandbox, from either build path.
         image.refuse_build_while_running(force=args.force_build)
         image.build(no_cache=args.no_cache)
@@ -483,20 +491,20 @@ def cmd_build(args):
 
 # ---------------------------------------------------------------- config
 def cmd_config(args):
-    cfg = config.load_config()
     if args.action == "show":
         merged = dict(config.DEFAULTS)
-        merged.update(cfg)
+        merged.update(config.load_config())
         print(json.dumps(merged, indent=2))
         return 0
     if args.action == "set":
         if not args.key or args.value is None:
             _eprint(f"{PROG}: usage: {PROG} config set <key> <value>")
             return 1
+        cfg = config.read_config()           # unchecked, so that `set` can repair it
         val = config.parse_value(args.value)
-        if val is None:
-            cfg.pop(args.key, None)          # `null` restores the default
-        else:
+        if val is None and args.key in cfg:
+            del cfg[args.key]                # `null` restores the default
+        elif config.check(args.key, val, "for `config set`") is not None:
             cfg[args.key] = val
         config.save_config(cfg)
         print(f"{args.key} = {val if isinstance(val, str) else json.dumps(val)}")
@@ -522,6 +530,7 @@ def cmd_admission(args):
     if args.action == "show":
         # The same readings a launch takes, decided for the default request,
         # so a refusal can be understood without launching anything.
+        LocalDockerBackend().preflight()
         res = resources.ResourceConfig(cfg=cfg)
         fresh = admission.read_memlog(settings)
         rows = admission.inspect_running()

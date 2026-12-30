@@ -596,6 +596,7 @@ def fake_readers(home, monkeypatch):
         "avail": 30 * G,
     }
     monkeypatch.setattr(config, "ensure_dirs", lambda: None)
+    monkeypatch.setattr(cli.LocalDockerBackend, "preflight", lambda self: True)
     monkeypatch.setattr(admission, "inspect_running", lambda: live["rows"])
     monkeypatch.setattr(admission, "read_memlog", lambda cfg: live["memlog"])
     monkeypatch.setattr(admission, "read_mem_available", lambda: live["avail"])

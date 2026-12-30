@@ -249,6 +249,14 @@ def test_memlog_inactive_and_stale_fails_with_the_reason():
     assert str(memlog.LOG) in c.remedy
 
 
+def test_a_missing_memlog_fails_only_when_admission_is_on(home, monkeypatch, clean_env):
+    monkeypatch.setattr(memlog, "health", lambda cfg: (False, _stale()))
+    for enabled, status in ((True, doctor.FAIL), (False, doctor.PASS)):
+        (c,) = [c for c in doctor._host_checks(cfg(admission_enabled=enabled)) if c.name == "memlog"]
+        assert c.status == status
+    assert "admission is off" in c.detail and "timer inactive" in c.detail and c.remedy == ""
+
+
 # ---------------------------------------------------------------- slice memory.max
 def test_slice_memory_max_matching_passes(clean_env):
     c = doctor.slice_memory_max_check(settings(), f"MemoryMax={16 * G}\n", cgroup_exists=True)

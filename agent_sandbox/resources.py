@@ -65,11 +65,7 @@ class ResourceConfig:
         self.cgroup_parent = (self.SLICE
                               if config.as_bool(config.resolve("admission_enabled", None, cfg))
                               else None)
-        # Validate eagerly so a bad value fails before a container is created.
-        float(self.cpus)
         self.memory_bytes = parse_memory(self.memory)
-        if self.memory_swap != "-1":
-            parse_memory(self.memory_swap)
 
     # Compute libraries default to one thread per host core, which inside a
     # --cpus limited container means N threads fighting over a fraction of a

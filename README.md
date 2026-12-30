@@ -11,7 +11,7 @@ It is built for Claude Code. The image also has Pi, another coding agent, and an
 **It protects** your home directory, SSH keys and checked-out files from the agent, and it limits the memory, CPU and
 processes the agent can use.
 
-**It does not protect** the repository's history, anything you give the agent (including your Claude login), or git
+**It does not protect** the repository's history, anything you give the agent (including your Claude login), or
 commands you run yourself inside a sandbox's worktree. The network is open. A container is not a virtual machine.
 [Limits](#limits) has the full list. Read it before you run an agent, or a repository, that you do not trust.
 
@@ -59,8 +59,7 @@ agent-sandbox build
 agent-sandbox doctor
 ```
 
-`doctor` starts test containers and says what to do about each problem it finds. Its `memlog` check fails until you run
-`agent-sandbox memlog install`. That log is needed only if you turn on the optional admission check, so you can ignore it.
+`doctor` starts test containers and says what to do about each problem it finds.
 
 On WSL2:
 
@@ -80,6 +79,9 @@ agent-sandbox . -- claude
 This makes a worktree in `~/agent-sandbox/worktrees/<id>/` on a new branch, `agent-sandbox/<id>`, and starts Claude Code
 in it. Before the container starts, the tool prints every host path it mounts and names every credential it passes. Claude
 Code's permission prompts are off inside the sandbox, so it does not stop to ask.
+
+A command started from a terminal gets that terminal, and its output is not saved. If its input or output is piped, or you
+pass `--json`, it gets no input, and its output is saved in `~/agent-sandbox/runs/<id>/`.
 
 Later runs use the same sandbox. `agent-sandbox . -- claude --resume` continues the conversation. A folder that is not a
 git repository is copied instead of getting a worktree.
@@ -138,6 +140,9 @@ for lists and maps:
 }
 ```
 
+If the file has a syntax error, an unknown setting or a bad value, a run stops with an error. It does not fall back to the
+defaults.
+
 | Setting | Default | Meaning |
 |---|---|---|
 | `cpus` | 8, or all of them on a smaller machine | CPU limit. Docker refuses more than the machine has |
@@ -178,6 +183,8 @@ for Docker, or do not need it.
 
 - **Git inside a sandbox's worktree.** Git that you or your editor run there can run code the agent left. Review from
   the main checkout, and do not open the worktree in an editor that runs git.
+- **Builds, tests and scripts in a sandbox's worktree.** Do not run them there on your own machine. They can run code the
+  agent wrote, with your rights. Run them in the sandbox: `agent-sandbox enter <id> -- <command>`.
 - **Git in your main checkout, until the tool has checked it.** The worktree shares the repository's `.git`, and an agent
   can add a file there that sends your own git to other settings. The tool looks for it when a run ends and before each of
   its own git commands, then stops and names the file. It cannot protect git that you run before that, such as while the
@@ -195,6 +202,8 @@ for Docker, or do not need it.
 - **Package caches.** All sandboxes share one set of npm, pnpm, pip and uv caches, so one agent could leave a bad package
   for another. They are separate from your own caches.
 - **Disk.** Nothing limits how much disk space a container uses.
+- **Timeout.** The `agent-sandbox` process that started the container enforces it. If that process is killed, the container
+  can keep running with no time limit. `agent-sandbox status` then shows it as `orphaned`, with its name for `docker stop`.
 - **The kernel.** A container shares it with your machine. A process that escaped the container would have your user's
   rights, not root's.
 - **The code itself.** Merged code was written by the agent. Read it before you run it.

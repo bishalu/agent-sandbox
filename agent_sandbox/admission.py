@@ -291,7 +291,7 @@ def _print(out, msg):
 
 
 def describe(decision):
-    """The R4 line: every effective number with where it came from."""
+    """Every effective number with where it came from."""
     n = decision.numbers
     parts = []
     for key in ("budget", "floor", "request", "committed", "mem_available", "headroom"):

@@ -74,7 +74,10 @@ class RunRecord:
 
     # -- persistence -----------------------------------------------------
     def save(self):
+        # Private, because the logs hold whatever the command printed. Set each
+        # time, for a folder that something else or an older version made.
         self.dir.mkdir(parents=True, exist_ok=True)
+        os.chmod(self.dir, 0o700)
         self.data["logs"] = {
             "dir": str(self.dir),
             "stdout": str(self.stdout_log),

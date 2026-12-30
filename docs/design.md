@@ -19,14 +19,20 @@ worktree. `--direct` uses the live checkout and has no worktree at all.
 `run` makes a sandbox or picks the one the repository already has. `enter` names one. From there both go through one
 function, `_launch` in `cli.py`, in this order:
 
-1. Read the settings and check that Docker answers and is rootless. A failure here leaves nothing behind.
+1. Read the settings, check that Docker answers and is rootless, and build the image if it is missing or its files
+   changed. A custom image is only looked for. A failure here leaves no worktree or branch behind.
 2. Make or reopen the workspace, and save its record so that `list` and `rm` can see it whatever happens next.
-3. Build the image if it is missing or its files changed, and make the agent home if there is none.
+3. Make the agent home if there is none.
 4. Mirror the host's Claude Code plugins, and find the credentials to pass.
 5. Work out the mounts. This also puts back any git pointer file an agent changed.
 6. Copy in the gitignored files named by `worktree_seed`.
 7. Record and print every mount, credential and configured variable, by name and never by value.
 8. If admission is on, wait for memory or refuse. Then start the container.
+
+A command gets the terminal if standard input, output and error are all terminals and `--json` is not given. A shell always
+gets the input. In both cases the output goes straight to the user and is not logged, and in a terminal Ctrl-C goes to the
+program inside. Any other command gets no input, its output is logged in `runs/<id>/` and Ctrl-C kills the container. The
+timeout is the same for all of them. Nothing limits the size of the logs.
 
 `test_run_and_enter_are_the_same_launch` compares the Docker command, the printed lines and the record of the two.
 
@@ -74,6 +80,8 @@ the shipped one. The others use a stand-in for Docker, or do not need it.
   also add a file to the shared `.git` that sends your own git to other settings, in the source repository too. The tool
   looks for that file before each of its git commands and when a run ends, then stops and names it. It cannot stop git
   you run before then. Review the work from a separate clone if you do not trust the agent.
+- **Builds, tests and scripts you run yourself.** Run on the host inside a sandbox worktree, they can run code the agent
+  wrote, with your rights. Run them in the sandbox.
 - **Links in the shared `.git`, while an agent runs.** Git follows links when it writes branches. The tool looks for them
   before it makes or deletes a sandbox branch, and stops if it finds one. An agent still running in another sandbox of
   the same repository could add one just after that look. Git you run yourself does not look at all.
@@ -87,7 +95,11 @@ the shipped one. The others use a stand-in for Docker, or do not need it.
   another. The caches are separate from your own.
 - **Values Docker keeps.** Docker stores variables in the container's configuration while it exists. Variables from
   `container_env` are also on the Docker command line, so do not put secrets there.
-- **Logs.** The output of a command run without a terminal is kept in `runs/<id>/`, including any secret it prints.
+- **Logs.** The output of a command run without a terminal is kept in `runs/<id>/`, including any secret it prints. Only
+  your user can open that folder.
+- **The timeout, once the launcher is gone.** A timer in the `agent-sandbox` process enforces it. If that process is
+  killed, the container can keep running with no time limit. Its memory, CPU and process limits still hold. `status` shows
+  it as `orphaned`.
 - **Disk space.** Nothing limits what a container writes. Admission, below, only looks at free space before a start.
 - **The kernel.** A container is not a virtual machine.
 - **`--direct`.** The agent works on your live checkout, with its `.git` writable. Only a lock against a second `--direct`
@@ -127,13 +139,18 @@ start. The digest of each copy is kept outside the worktree, so a file the run c
 **Plugins at their host paths.** Claude Code's registries hold absolute paths, so the folders are mounted read-only at
 those paths. The registries are copied, so the sandbox cannot change the host's.
 
+**A mistake in the settings stops the tool.** An ignored typo could drop `"network": "none"`. A file that cannot be read,
+an unknown name or a value of the wrong kind is therefore an error, and `config set` does not write over a file it could
+not read.
+
 **Timeout stops before it kills.** The container gets SIGTERM and 30 seconds to finish writing, then SIGKILL.
 
 **Admission is optional.** Without it, starts take no global lock and never wait. With it, a start needs a recent sample in
-the memory log, room in the memory budget and free disk. A stale log refuses, because old numbers would look like free
-memory. Low disk refuses at once, because waiting does not free it. One lock covers the reading and the start, so two
-launches cannot both take the last of the memory. A run tagged `--tag milestone=<n>` also holds a lock, so that a
-repository has one such run at a time. `--tag lane=<name>` gives it a separate lock for each lane.
+the memory log (`agent-sandbox memlog install` starts that log), room in the memory budget and free disk. A stale log
+refuses, because old numbers would look like free memory. Low disk refuses at once, because waiting does not free it. One
+lock covers the reading and the start, so two launches cannot both take the last of the memory. A run tagged
+`--tag milestone=<n>` also holds a lock, so that a repository has one such run at a time. `--tag lane=<name>` gives it a
+separate lock for each lane.
 
 **The CPU default depends on the machine.** Docker refuses a `--cpus` value above the number of CPUs, so the default is 8
 or that number, whichever is smaller. A value the user sets is passed on unchanged.
