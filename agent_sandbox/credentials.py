@@ -1,4 +1,4 @@
-"""Credential resolution for sandboxed agents (spec R-07).
+"""Credential resolution for sandboxed agents.
 
 The ladder, in order, stopping at the first layer that can work:
 
@@ -13,6 +13,11 @@ history, MCP server config, and machine/account identifiers; that is
 information exposure even read-only, so it requires an explicit flag.
 
 Nothing is ever baked into the image, and nothing is copied into the repo.
+
+A key or token given as a variable is named on the docker command line and its
+value passed through that process's environment, because any user of the
+machine can list command lines. Docker still stores the value, in the
+container's configuration, for as long as the container exists.
 """
 
 import json
@@ -22,6 +27,7 @@ import subprocess
 
 from . import config
 from .errors import CredentialError
+from .mounts import Volume
 
 CLAUDE_DIR = config.HOME / ".claude"
 CREDENTIALS_FILE = CLAUDE_DIR / ".credentials.json"
@@ -36,19 +42,20 @@ class Credentials:
     """Resolved credential plan: docker mounts, env vars, and a disclosure."""
 
     def __init__(self):
-        self.mounts = []        # list of docker -v arguments
-        self.env = {}           # env vars passed with -e
+        self.mounts = []        # list of mounts.Mount
+        self.env = {}           # secret env vars, passed by name with -e
         self.exposed = []       # human-readable disclosure lines
         self.layer = None       # which ladder rung was used
         self.claude_available = False
         self.github = False
 
     def docker_args(self):
+        """The variables' names only. Docker takes the values from its own
+        environment, so whoever runs the command adds `env` to it.
+        mounts.complete() carries the files."""
         args = []
-        for m in self.mounts:
-            args += ["-v", m]
-        for k, v in self.env.items():
-            args += ["-e", f"{k}={v}"]
+        for name in self.env:
+            args += ["-e", name]
         return args
 
     def describe(self):
@@ -81,7 +88,7 @@ def sanitized_claude_state():
     Copies only the fields Claude Code needs to consider itself configured,
     deliberately excluding projects, history, MCP servers, and identifiers.
     Shared by the read-only generated file below and by the per-sandbox
-    writable .claude.json in agent_home.py (R-18).
+    writable .claude.json in agent_home.py.
     """
     keep = ("hasCompletedOnboarding", "theme", "autoUpdates",
             "hasTrustDialogAccepted", "installMethod")
@@ -107,12 +114,17 @@ def _sanitized_claude_config(dest_dir):
     return path
 
 
+def _login_mount():
+    return Volume(CREDENTIALS_FILE, f"{CONTAINER_HOME}/.claude/.credentials.json",
+                  read_only=True, purpose="claude-login")
+
+
 def resolve(sandbox_dir=None, with_github=False, with_full_claude_state=False,
             force_layer=None, agent_home=None):
     """Build the credential plan for one run.
 
     sandbox_dir: per-run scratch dir for generated config (layer 2).
-    agent_home:  when the sandbox has a persistent agent home (R-18), the
+    agent_home:  when the sandbox has a persistent agent home, the
                  layer-2 config lives inside it as a writable per-sandbox
                  .claude.json instead of a read-only generated mount, so
                  Claude Code can persist trust and bypass acknowledgements.
@@ -134,7 +146,8 @@ def resolve(sandbox_dir=None, with_github=False, with_full_claude_state=False,
         c.layer = 3
         c.claude_available = True
         c.exposed.append(
-            "ANTHROPIC_API_KEY (environment variable, value not written to disk)")
+            "ANTHROPIC_API_KEY (environment variable; Docker stores the value "
+            "while the container exists)")
 
     elif with_full_claude_state:
         # Layer 4: explicit opt-in only.
@@ -143,8 +156,9 @@ def resolve(sandbox_dir=None, with_github=False, with_full_claude_state=False,
                 f"{CLAUDE_STATE_FILE} does not exist",
                 "Log in with `claude` on the host first.",
             )
-        c.mounts.append(f"{CREDENTIALS_FILE}:{CONTAINER_HOME}/.claude/.credentials.json:ro")
-        c.mounts.append(f"{CLAUDE_STATE_FILE}:{CONTAINER_HOME}/.claude.json:ro")
+        c.mounts.append(_login_mount())
+        c.mounts.append(Volume(CLAUDE_STATE_FILE, f"{CONTAINER_HOME}/.claude.json",
+                               read_only=True, purpose="claude-state"))
         c.layer = 4
         c.claude_available = True
         c.exposed.append(f"{CREDENTIALS_FILE} (read-only) — Claude OAuth token")
@@ -154,7 +168,7 @@ def resolve(sandbox_dir=None, with_github=False, with_full_claude_state=False,
 
     elif CREDENTIALS_FILE.exists():
         # Layer 1: the credential file alone. Preferred.
-        c.mounts.append(f"{CREDENTIALS_FILE}:{CONTAINER_HOME}/.claude/.credentials.json:ro")
+        c.mounts.append(_login_mount())
         c.layer = 1
         c.claude_available = True
         c.exposed.append(f"{CREDENTIALS_FILE} (read-only) — Claude OAuth token only")
@@ -170,7 +184,8 @@ def resolve(sandbox_dir=None, with_github=False, with_full_claude_state=False,
                 "trust only, no host project data)")
         elif sandbox_dir:
             cfg = _sanitized_claude_config(pathlib.Path(sandbox_dir))
-            c.mounts.append(f"{cfg}:{CONTAINER_HOME}/.claude.json:ro")
+            c.mounts.append(Volume(cfg, f"{CONTAINER_HOME}/.claude.json",
+                                   read_only=True, purpose="claude-config"))
             c.layer = 2
             c.exposed.append(
                 f"{cfg} (read-only) — generated minimal Claude config "
@@ -181,13 +196,14 @@ def resolve(sandbox_dir=None, with_github=False, with_full_claude_state=False,
         c.layer = 3
         c.claude_available = True
         c.exposed.append(
-            "ANTHROPIC_API_KEY (environment variable, value not written to disk)")
+            "ANTHROPIC_API_KEY (environment variable; Docker stores the value "
+            "while the container exists)")
     else:
         c.layer = 0
         c.claude_available = False
 
     # --- GitHub ------------------------------------------------------
-    # Off by default. No SSH keys, ever (R-02).
+    # Off by default. No SSH keys, ever.
     if with_github:
         p = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True)
         token = p.stdout.strip()

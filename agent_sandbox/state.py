@@ -1,4 +1,4 @@
-"""Derived sandbox state (R6, R7, KTD4).
+"""Derived sandbox state.
 
 `run.json` records what the launching process managed to write before it
 died; this module never trusts that. Each container entry is judged from the
@@ -11,8 +11,8 @@ process that launched it is alive:
     orphaned  the container is up but the process that launched it is gone
     finished  the launcher recorded an exit (completed, failed, timed_out)
 
-The sandbox's state is its newest entry's. Milestone meaning (units, reports,
-401s) is the driver's business, not this module's (SPEC non-goal).
+The sandbox's state is its newest entry's. What a run was for
+(its tags) is the business of whoever started it, not of this module.
 
 Every probe is injected: the pure functions take booleans or callables, so
 tests run without Docker, and `reconcile` writes only through the re-read
@@ -29,7 +29,7 @@ from .metadata import RunRecord
 STATES = ("waiting", "running", "crashed", "orphaned", "finished")
 FINISHED = ("completed", "failed", "timed_out")
 
-# The admission wait window (R2); the same config keys the launcher reads.
+# The admission wait window; the same config keys the launcher reads.
 DEFAULT_WAIT_TIMEOUT_S = float(config.DEFAULTS["admission_wait_timeout_s"])
 DEFAULT_WAIT_INTERVAL_S = float(config.DEFAULTS["admission_wait_interval_s"])
 
@@ -49,7 +49,7 @@ def _parse(ts):
 
 
 def pid_alive(pid):
-    """None when no pid was recorded (a pre-U1 entry); otherwise whether the
+    """None when no pid was recorded (an older entry); otherwise whether the
     launching process still exists. A live pid owned by another user
     answers EPERM, which still means alive."""
     if pid is None:
@@ -216,6 +216,45 @@ def derive_record(record, container_exists, pid_alive, now=None,
                        _top_level_status(newest, containers[-1]), entries, newest)
 
 
+# ---------------------------------------------------------------- in use
+def containers(running=False):
+    """{container name: sandbox id} of every container with this tool's label,
+    or of those `running`, in one docker call; None when Docker does not answer."""
+    try:
+        p = config.run_docker(["ps", *([] if running else ["-a"]), "--filter",
+                               f"label={config.LABEL_MANAGED}=true",
+                               "--format", '{{.Names}}\t{{.Label "%s"}}' % config.LABEL_ID])
+    except OSError:                # no docker program
+        return None
+    if p.returncode != 0:
+        return None
+    rows = (line.partition("\t") for line in p.stdout.splitlines())
+    return {name: sandbox_id for name, _, sandbox_id in rows}
+
+
+def in_use(sandbox_id, record, containers, pid_alive=pid_alive):
+    """Why the sandbox must be taken as running, or None.
+
+    `containers` is what `containers()` returned. Docker's label is asked
+    before the record, and every entry counts, not only the newest: a sandbox
+    can have two launches at once, and the later write of its record can drop
+    the other's entry. An unfinished entry whose launcher is alive is a launch
+    waiting for admission or about to start its container.
+    """
+    up = sorted(name for name, sid in (containers or {}).items() if sid == sandbox_id)
+    if up:
+        return f"container {', '.join(up)} exists"
+    for entry in (record.data.get("containers") or []) if record else []:
+        name, status = entry.get("container"), entry.get("status")
+        if status in FINISHED or status == "crashed":
+            continue
+        if containers is None:
+            return f"Docker does not answer, and the record says container {name} is {status}"
+        if pid_alive(entry.get("pid")):
+            return f"pid {entry['pid']}, which launched container {name}, is alive"
+    return None
+
+
 # ---------------------------------------------------------------- write-back
 @dataclasses.dataclass
 class Reconciled:
@@ -235,13 +274,13 @@ class Reconciled:
 def reconcile(record_path, container_exists, pid_alive, now=None,
               wait_timeout_s=DEFAULT_WAIT_TIMEOUT_S,
               wait_interval_s=DEFAULT_WAIT_INTERVAL_S):
-    """Correct every stale entry and the top-level status in one write (R7).
+    """Correct every stale entry and the top-level status in one write.
 
     Reads the record, derives, then writes through `RunRecord.mark_entries`,
     which re-reads immediately before writing and abandons the write when any
     entry it would change, or the top-level status, differs from what was
     read: the live sandbox process writes the same file with a plain atomic
-    rename and no version check (KTD4). Returns what it did; when abandoned,
+    rename and no version check. Returns what it did; when abandoned,
     the state reported is derived from the fresh record.
     """
     record_path = str(record_path)

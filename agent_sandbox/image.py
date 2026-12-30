@@ -1,9 +1,12 @@
-"""Base image build and fingerprinting (spec R-11).
+"""Base image build and fingerprinting.
 
-Every file under image/ (Dockerfile, lockfiles, template files) is hashed; a
-changed hash or a missing image triggers a rebuild. This avoids the stale-image
-trap where an edited Dockerfile or lockfile keeps serving the previously built
-image.
+Every file under agent_sandbox/image/ (Dockerfile, lockfiles, template files)
+is hashed; a changed hash or a missing image triggers a rebuild. This avoids
+the stale-image trap where an edited Dockerfile or lockfile keeps serving the
+previously built image.
+
+Only the tool's own tag, config.IMAGE_NAME, is ever built. An image the user
+names with --image is used as it is.
 """
 
 import hashlib
@@ -19,7 +22,7 @@ def fingerprint():
     if not config.DOCKERFILE.exists():
         raise ImageError(
             f"Dockerfile missing at {config.DOCKERFILE}",
-            "Reinstall agent-sandbox or restore the image/Dockerfile file.",
+            "The installation is incomplete; reinstall agent-sandbox.",
         )
     h = hashlib.sha256()
     files = sorted(
@@ -57,11 +60,10 @@ def exists(image=None):
     return p.returncode == 0
 
 
-def needs_build(image=None):
-    image = image or config.IMAGE_NAME
-    if not exists(image):
+def needs_build():
+    if not exists():
         return True, "image not present"
-    if _state().get(image) != fingerprint():
+    if _state().get(config.IMAGE_NAME) != fingerprint():
         return True, "image/ changed since last build"
     return False, "up to date"
 
@@ -72,7 +74,7 @@ def _running(rows):
 
 
 def refuse_build_while_running(list_containers=None, force=False):
-    """Refuse an image build while any managed container runs (R10, KTD7).
+    """Refuse an image build while any managed container runs.
 
     One helper for both build paths: `cmd_build` calls it before `build()`,
     `ensure()` before a fingerprint-triggered rebuild. A build beside a
@@ -96,9 +98,9 @@ def refuse_build_while_running(list_containers=None, force=False):
     return running
 
 
-def build(image=None, no_cache=False, quiet=False, stream=True):
+def build(no_cache=False, quiet=False, stream=True):
     """Build the base image. Returns True on success."""
-    image = image or config.IMAGE_NAME
+    image = config.IMAGE_NAME
     args = ["docker", "build", "-t", image, "-f", str(config.DOCKERFILE)]
     if no_cache:
         args.append("--no-cache")
@@ -134,17 +136,26 @@ def build(image=None, no_cache=False, quiet=False, stream=True):
 
 
 def ensure(image=None, quiet=False, *, list_containers=None, force=False):
-    """Auto-build transparently on first use (R-11), unless a sandbox runs.
+    """Auto-build transparently on first use, unless a sandbox runs.
 
     A stale fingerprint on a launch used to rebuild beside whatever was
     running; now it fails fast through `refuse_build_while_running` with the
-    remedy, and `force` (the CLI's --force-build) is the way past (KTD7).
+    remedy, and `force` (the CLI's --force-build) is the way past.
+    A custom image is never built, only checked for.
     """
     image = image or config.IMAGE_NAME
-    need, why = needs_build(image)
+    if image != config.IMAGE_NAME:
+        if not exists(image):
+            raise ImageError(
+                f"image not found: {image}",
+                "Build or pull it first, or drop the custom image setting to use "
+                f"{config.IMAGE_NAME}.",
+            )
+        return image
+    need, why = needs_build()
     if need:
         refuse_build_while_running(list_containers, force)
         if not quiet:
             print(f"[agent-sandbox] {why}", file=sys.stderr, flush=True)
-        build(image, quiet=quiet)
+        build(quiet=quiet)
     return image

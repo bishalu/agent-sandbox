@@ -1,12 +1,13 @@
-"""Two lock shapes the launcher relies on (R3, KTD2).
+"""Two lock shapes the launcher relies on.
 
 `PidLock` is a lock file holding `<pid> <note>`; a holder whose process is
 dead is reclaimed, so a launcher killed mid-run never wedges the next one.
 It is the base `worktree.DirectLock` always was, factored out so the
 per-project milestone lock shares the same stale rule.
 
-`FileFlock` is a kernel `flock`: held for the short window between a
-reading and `docker run`, blocking, released explicitly. Separate open file
+`FileFlock` is a kernel `flock`: held exclusively for the short window between
+a reading and `docker run`, and shared by the launches of one sandbox so that
+nothing removes it. The kernel drops it when its holder dies. Separate open file
 descriptions conflict even inside one process, which is what lets two
 launcher threads serialize on it in tests.
 """
@@ -78,7 +79,7 @@ class PidLock:
 
 
 class FileFlock:
-    """A blocking `flock` on one file; release is idempotent and thread-safe,
+    """A `flock` on one file, exclusive or shared; release is idempotent and thread-safe,
     because the backend releases it from a watcher thread and again in its
     cleanup."""
 
@@ -87,12 +88,13 @@ class FileFlock:
         self._fd = None
         self._mu = threading.Lock()
 
-    def acquire(self, blocking=True):
-        """True when held. Non-blocking: False when someone else holds it."""
+    def acquire(self, blocking=True, shared=False):
+        """True when held. Non-blocking: False when someone else holds it.
+        Any number can hold it shared, and then nobody can exclusively."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o644)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+            fcntl.flock(fd, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | (0 if blocking else fcntl.LOCK_NB))
         except BlockingIOError:
             os.close(fd)
             return False

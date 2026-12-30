@@ -1,4 +1,4 @@
-"""worktree.seed: per-start refresh that never overwrites a run's changes (R-23, plan U10 / R26).
+"""worktree.seed: per-start refresh that never overwrites a run's changes.
 
 The host checkout is the source of truth for gitignored secrets, so each start
 refreshes them. A seeded file the run itself changed is kept instead, and the
@@ -6,6 +6,7 @@ warning names the path only, never its contents.
 """
 
 import json
+import os
 import shutil
 import subprocess
 
@@ -170,3 +171,78 @@ def test_symlinked_seed_directory_is_never_written_through(repo, ws, tmp_path):
     result = worktree.seed(ws, ["secrets"])
     assert list(outside.iterdir()) == []
     assert result.kept == ["secrets/a"]
+
+
+def test_a_seeded_env_keeps_its_private_permissions(repo, ws):
+    env = repo / ".env"
+    env.write_text("KEY=old\n")
+    env.chmod(0o600)
+    worktree.seed(ws, [".env"])
+    assert (ws.path / ".env").stat().st_mode & 0o777 == 0o600
+    env.write_text("KEY=rotated\n")
+    worktree.seed(ws, [".env"])
+    assert (ws.path / ".env").read_text() == "KEY=rotated\n"
+    assert (ws.path / ".env").stat().st_mode & 0o777 == 0o600
+
+
+def test_a_folder_swapped_for_a_link_during_the_copy_is_not_followed(
+        repo, ws, tmp_path, monkeypatch):
+    """A second start seeds a sandbox whose agent is running."""
+    (repo / "secrets").mkdir()
+    (repo / "secrets" / "a").write_text("a1\n")
+    (ws.path / "secrets").mkdir()
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    swapped = []
+    real_open = os.open
+
+    def swap_before_writing(path, flags, *args, **kw):
+        if flags & os.O_CREAT and not swapped:
+            swapped.append((ws.path / "secrets").rename(ws.path / "moved"))
+            (ws.path / "secrets").symlink_to(outside)
+        return real_open(path, flags, *args, **kw)
+
+    monkeypatch.setattr(os, "open", swap_before_writing)
+    worktree.seed(ws, ["secrets"])
+    assert swapped and (ws.path / "moved" / "a").read_text() == "a1\n"
+    assert list(outside.iterdir()) == []
+
+
+@pytest.mark.parametrize("rotated", [False, True])
+def test_a_huge_file_in_place_of_a_seeded_one_is_kept_and_not_read(repo, ws, monkeypatch, rotated):
+    (repo / ".env").write_text("KEY=one\n")
+    worktree.seed(ws, [".env"])
+    if rotated:
+        (repo / ".env").write_text("KEY=another\n")
+    with open(ws.path / ".env", "wb") as f:
+        f.truncate(2 ** 40)
+    real = worktree._sha256
+
+    def sha256(f):
+        assert os.fstat(f.fileno()).st_size < 100, "read the huge file"
+        return real(f)
+
+    monkeypatch.setattr(worktree, "_sha256", sha256)
+    assert worktree.seed(ws, [".env"]).kept == [".env"]
+
+
+def test_a_manifest_without_sizes_still_refreshes(repo, ws):
+    """As an older version wrote it."""
+    (repo / ".env").write_text("KEY=one\n")
+    worktree.seed(ws, [".env"])
+    manifest = config.RUNS / ws.sandbox_id / worktree.SEED_MANIFEST
+    data = json.loads(manifest.read_text())
+    del data["sizes"]
+    manifest.write_text(json.dumps(data))
+    (repo / ".env").write_text("KEY=rotated\n")
+    assert worktree.seed(ws, [".env"]).kept == []
+    assert (ws.path / ".env").read_text() == "KEY=rotated\n"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read every file")
+def test_a_seeded_file_the_run_made_unreadable_is_kept_and_named(repo, ws):
+    (repo / ".env").write_text("KEY=1\n")
+    worktree.seed(ws, [".env"])
+    (ws.path / ".env").chmod(0)
+    result = worktree.seed(ws, [".env"])
+    assert result.warnings == ["worktree_seed: kept run-modified seed path .env"]

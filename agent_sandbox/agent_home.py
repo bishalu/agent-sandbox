@@ -1,8 +1,8 @@
-"""Persistent per-sandbox agent home (spec R-18).
+"""Persistent per-sandbox agent home.
 
-A sandbox id outlives its containers; with 1.0 the agent's own state
-(`/root/.claude`, `/root/.pi/agent`) died with each container, so nothing
-resumed. Every sandbox now owns `runs/<id>/agent-home/{claude,pi-agent}`,
+A sandbox id outlives its containers; without this the agent's own state
+(`/root/.claude`, `/root/.pi/agent`) would die with each container and nothing
+could resume. Every sandbox owns `runs/<id>/agent-home/{claude,pi-agent}`,
 bind-mounted read-write at those two paths and seeded exactly once:
 
   claude/    settings.json from the shipped template (bypass mode inside the
@@ -34,7 +34,12 @@ from .mounts import CONTAINER_HOME, Mount
 DIRNAME = "agent-home"
 SEED_FILE = "seed.json"
 IMAGE_PI_TEMPLATE = "/opt/agent-sandbox/pi-agent-template"
-DEFAULT_TEMPLATE = config.ROOT / "templates" / "agent-home"
+DEFAULT_TEMPLATE = config.PACKAGE / "templates" / "agent-home"
+
+# Never `rm`: it deletes the conversation, and with --force the work as well.
+DRIFT_ADVICE = ("Containers run the current image, but Claude's settings and Pi's files stay "
+                "as they were. You can keep using it. For new ones, start another sandbox with "
+                "`agent-sandbox <repo> --new`; this one is left as it is.")
 
 
 class AgentHome:
@@ -69,7 +74,7 @@ class AgentHome:
         ]
 
     def drift(self, img=None):
-        """A warning line when the home was seeded from a different image."""
+        """A warning line when the image files have changed since the home was made."""
         seed = self.seed()
         if not seed:
             return None
@@ -79,9 +84,8 @@ class AgentHome:
             return None
         if seed.get("image_fingerprint") == current:
             return None
-        return (f"agent home of {self.sandbox_id} was seeded from an older image "
-                f"({seed.get('seeded_at', '?')}); tools inside it may not match. "
-                f"Re-seed with: agent-sandbox rm {self.sandbox_id} && agent-sandbox <repo>")
+        return (f"the image files have changed since the agent home of {self.sandbox_id} was made "
+                f"({seed.get('seeded_at', '?')}). {DRIFT_ADVICE}")
 
 
 def home_path(sandbox_id):
@@ -93,7 +97,7 @@ def _mkdir_private(path):
     os.chmod(path, 0o700)
 
 
-def _template_dir(cfg):
+def template_dir(cfg):
     raw = config.resolve("agent_home_template", None, cfg) or str(DEFAULT_TEMPLATE)
     path = pathlib.Path(os.path.expanduser(str(raw))).resolve()
     if not (path / "claude" / "settings.json").is_file():
@@ -141,13 +145,19 @@ def _extract_pi_template(img, dest):
     read-only-root tmpfs). `docker cp` needs no running process.
     """
     env = config.docker_env()
+    if img == config.IMAGE_NAME:
+        create_remedy = copy_remedy = "Run `agent-sandbox build` and retry."
+    else:                               # `build` makes only the tool's own image
+        create_remedy = f"See whether `docker create {img} true` works."
+        copy_remedy = (f"Build {img} from {config.IMAGE_NAME}, or give it that folder. To use "
+                       "the tool's own image, drop the custom image setting.")
     p = subprocess.run(["docker", "create", "--label", f"{config.LABEL_MANAGED}=true",
                         img, "true"], env=env, capture_output=True, text=True)
     if p.returncode != 0:
         raise MountError(
             f"could not create a container from {img} to seed the Pi home:\n"
             f"  {p.stderr.strip()[:300]}",
-            "Run `agent-sandbox build` and retry.",
+            create_remedy,
         )
     cid = p.stdout.strip()
     try:
@@ -157,7 +167,7 @@ def _extract_pi_template(img, dest):
             raise MountError(
                 f"image {img} has no Pi template at {IMAGE_PI_TEMPLATE}:\n"
                 f"  {p.stderr.strip()[:300]}",
-                "The image predates 1.1. Run `agent-sandbox build`.",
+                copy_remedy,
             )
     finally:
         subprocess.run(["docker", "rm", "-f", cid], env=env,
@@ -183,7 +193,7 @@ def ensure(sandbox_id, cfg=None, img=None, quiet=False):
             print(f"[agent-sandbox] re-seeding incomplete agent home "
                   f"(previous tree kept at {aside})", flush=True)
 
-    template = _template_dir(cfg)
+    template = template_dir(cfg)
     _mkdir_private(home.path)
 
     # Claude home. Files copied from the template keep their content; the

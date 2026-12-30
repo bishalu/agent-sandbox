@@ -1,4 +1,4 @@
-"""Admission control: may this container start now? (R1-R4, KTD1, KTD2)
+"""Admission control: may this container start now?
 
 Off by default; on, `LocalDockerBackend.run()` calls `acquire()` right
 before `docker run`, so every caller of the library passes through it.
@@ -18,10 +18,10 @@ released when that run returns. It is keyed by repository and `lane` tag
 (default `main`), so milestones in different lanes run together while one
 lane stays serial.
 
-Disk is a refusal, never a wait (KTD11): the host drive backing the guest
+Disk is a refusal, never a wait: the host drive backing the guest
 (under WSL the Windows drive holding ext4.vhdx) or the guest root below the
 disk floor, or unreadable, refuses at once, because waiting cannot free a
-disk and the 16:34 death was disk, not memory.
+disk.
 """
 
 import dataclasses
@@ -47,14 +47,14 @@ G = 1024 ** 3
 @dataclasses.dataclass
 class Settings:
     """The admission keys resolved through the config ladder, with the tier
-    each came from so the launcher can say so (R4)."""
+    each came from so the launcher can say so."""
     enabled: bool
     budget: int              # bytes
     floor: int               # bytes
     wait_timeout_s: float
     wait_interval_s: float
     memlog_max_age_s: float
-    disk_floor: int          # bytes (KTD11)
+    disk_floor: int          # bytes
     disk_path: str           # the host drive backing the guest
     sources: dict
 
@@ -104,7 +104,7 @@ def fmt(nbytes):
 
 # ---------------------------------------------------------------- pure logic
 def committed_memory(inspect_rows, memlog_sample, budget):
-    """Bytes already committed by every running container (KTD1).
+    """Bytes already committed by every running container.
 
     `inspect_rows` are `{"name", "memory_limit"}` from `docker inspect`
     (0 = unlimited); `memlog_sample` is the newest `memlog.Sample` or None.
@@ -127,13 +127,13 @@ def decide(request, committed, mem_available, memlog_sample, project_locked, cfg
     """admit, wait or refuse, with reasons and the effective numbers.
 
     `memlog_sample` is the `memlog.Freshness` the launcher read; a stale one
-    refuses (fail closed, KTD5). `project_locked` is None for an untagged run
+    refuses (fail closed). `project_locked` is None for an untagged run
     (not checked), False when the tagged run's project lock is free, or the
     holder's pid; `lane` names which of the repository's milestone locks
     that is. `disk_free` maps each path the launcher read (the host
     drive backing the guest and the guest root) to its free bytes, None when
     the path could not be read; any reading below the disk floor, or
-    unreadable, refuses (KTD11). None means the caller took no disk readings
+    unreadable, refuses. None means the caller took no disk readings
     (`admission show` reports without them). Refuse means waiting cannot
     help; wait means it might.
     """
@@ -291,7 +291,7 @@ def _print(out, msg):
 
 
 def describe(decision):
-    """The R4 line: every effective number with where it came from."""
+    """Every effective number with where it came from."""
     n = decision.numbers
     parts = []
     for key in ("budget", "floor", "request", "committed", "mem_available", "headroom"):
@@ -333,7 +333,7 @@ def acquire(spec, cfg=None, *, force=False, wait=True, quiet=False,
     `Admission` handle (flock still held) or None when admission does not
     apply (disabled, or `force`).
 
-    The loop releases and retakes the flock each interval (KTD2) so other
+    The loop releases and retakes the flock each interval so other
     launchers are not starved while this one waits. The record's newest
     container entry is marked waiting before the first sleep and failed on
     refusal or timeout; the caller's `RunRecord.start()` flips it to running.
@@ -407,9 +407,9 @@ def _systemctl(args):
 
 
 def install(budget_bytes, run=_systemctl, path=None, slice_name=resources.ResourceConfig.SLICE):
-    """Cap the user slice every managed container runs in at the budget
-    (KTD8), and record what happened so `doctor` and `admission show` can
-    say when it was set."""
+    """Cap the user slice every managed container runs in at the budget,
+    and record what happened so `doctor` and `admission show` can say when it
+    was set."""
     path = state_file() if path is None else path
     args = ["systemctl", "--user", "set-property", slice_name, f"MemoryMax={budget_bytes}"]
     try:

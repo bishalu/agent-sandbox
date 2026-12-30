@@ -1,4 +1,4 @@
-"""Health checks (spec R-10).
+"""Health checks.
 
 Every failure carries a remediation line. The last check actually executes a
 trivial container, because `docker info` succeeding does not prove the
@@ -16,10 +16,10 @@ import subprocess
 import tempfile
 import time
 
-from . import (admission, agent_home, cleanup, config, credentials, image, locks,
-               memlog, mounts, resources, state, worktree)
+from . import (admission, agent_home, cleanup, config, credentials, hostgit, image,
+               locks, memlog, mounts, resources, state, worktree)
 from .backend import SandboxSpec
-from .docker_backend import LocalDockerBackend
+from .docker_backend import LocalDockerBackend, check_network
 from .errors import SandboxError
 from .metadata import RunRecord
 
@@ -27,7 +27,7 @@ PASS, WARN, FAIL = "PASS", "WARN", "FAIL"
 
 G = 1024 ** 3
 
-# The disk guard's WSL half (KTD11): the distro's root is a file on the
+# The disk guard's WSL half: the distro's root is a file on the
 # Windows drive; when it is not sparse, freed guest blocks never return to
 # Windows and the drive fills until a write burst kills the VM.
 CMD_EXE = pathlib.Path("/mnt/c/Windows/System32/cmd.exe")
@@ -36,7 +36,7 @@ VHDX_REMEDY = ("wsl --shutdown; wsl --manage <Distro> --set-sparse true; "
                "then fstrim -v / as root (wsl.exe -u root -- fstrim -v /)")
 
 # Doctor output lands in evidence files; never let a value that looks like a
-# secret through, whatever a probe printed (R-22).
+# secret through, whatever a probe printed.
 _SECRET_KV = re.compile(
     r"(['\"]?[A-Za-z0-9_]*(?:TOKEN|KEY|SECRET)[A-Za-z0-9_]*['\"]?\s*[=:]\s*)(['\"]?[^\s,'\"]+['\"]?)",
     re.IGNORECASE)
@@ -73,15 +73,29 @@ def _sh(args):
 def run_checks(quick=False, with_quota=False):
     checks = []
     env = config.docker_env()
-    cfg = config.load_config()
+
+    # --- settings: the file, and the variables that win over it ---
+    cfg = None
+    try:
+        settings = config.load_config()
+        for key in config.DEFAULTS:
+            config.resolve(key, None, settings)
+        check_network(config.resolve("network", None, settings))
+        resources.ResourceConfig(cfg=settings)
+        cfg = settings
+        checks.append(Check("settings", PASS, str(config.CONFIG_FILE)
+                            if config.CONFIG_FILE.exists() else "the defaults"))
+    except SandboxError as e:
+        checks.append(Check("settings", FAIL,
+                            f"{e.message} (the checks that need settings were skipped)", e.remedy))
 
     # --- platform ---
     is_wsl = "microsoft" in platform.uname().release.lower()
     checks.append(Check(
         "WSL2 environment", PASS if is_wsl else WARN,
         platform.uname().release,
-        "" if is_wsl else "Not WSL — the tool still works, but the WSL-specific "
-                          "performance notes in the README will not apply.",
+        "" if is_wsl else "Not WSL2. On Linux that is fine, and the README's WSL2 "
+                          "notes do not apply. Other systems are not supported.",
     ))
 
     # --- systemd user manager ---
@@ -119,11 +133,13 @@ def run_checks(quick=False, with_quota=False):
     ))
 
     # --- docker present ---
-    if shutil.which("docker") is None:
-        checks.append(Check("docker CLI", FAIL, "not found on PATH",
-                            "Install rootless Docker (see README setup)."))
+    docker = shutil.which("docker", path=env["PATH"])
+    if docker is None:
+        checks.append(Check("docker CLI", FAIL, f"not found in {env['PATH']}",
+                            "Install rootless Docker (see Requirements in the README), or link yours "
+                            "into /usr/local/bin."))
         return checks
-    checks.append(Check("docker CLI", PASS, shutil.which("docker")))
+    checks.append(Check("docker CLI", PASS, docker))
 
     # --- daemon reachable + rootless ---
     backend = LocalDockerBackend()
@@ -199,9 +215,12 @@ def run_checks(quick=False, with_quota=False):
         checks.append(Check("state directories", FAIL, str(e),
                             f"Check permissions on {config.ROOT}"))
 
+    if cfg is None:
+        return checks
+
     # --- disk ---
     free = cleanup.disk_free_gb()
-    warn_at = float(config.resolve("disk_warn_gb") or 40)
+    warn_at = float(config.resolve("disk_warn_gb", None, cfg))
     checks.append(Check(
         "disk headroom", PASS if free >= warn_at else WARN,
         f"{free:.0f} GiB free",
@@ -210,7 +229,7 @@ def run_checks(quick=False, with_quota=False):
         "and build cache;\n     `agent-sandbox clean` removes old sandboxes.",
     ))
 
-    # --- docker disk usage (R-14) ---
+    # --- docker disk usage ---
     rows = cleanup.docker_usage()
     if rows:
         detail = "; ".join(f"{r['type']}: {r['size']} ({r['reclaimable']} reclaimable)"
@@ -226,7 +245,7 @@ def run_checks(quick=False, with_quota=False):
         if need else "",
     ))
 
-    # --- gVisor status (R-01) ---
+    # --- gVisor status ---
     if shutil.which("runsc"):
         available = backend.runtime_available("runsc")
         checks.append(Check(
@@ -240,7 +259,7 @@ def run_checks(quick=False, with_quota=False):
         checks.append(Check("gVisor (optional)", WARN, "not installed",
                             "Only needed for --experimental-gvisor."))
 
-    # --- the real test: execute a container (R-10) ---
+    # --- the real test: execute a container ---
     if not quick and not need:
         p = _sh(["docker", "run", "--rm",
                  "--security-opt", "no-new-privileges", "--cap-drop", "ALL",
@@ -259,7 +278,7 @@ def run_checks(quick=False, with_quota=False):
         checks.append(Check("trivial sandbox execution", WARN, "skipped: image not built",
                             "Run `agent-sandbox build` first."))
 
-    # --- limits must be ENFORCED, not merely accepted (R-03) ---
+    # --- limits must be ENFORCED, not merely accepted ---
     # The daemon happily records --memory/--pids-limit and then ignores them if
     # the cgroup driver is wrong (native.cgroupdriver=cgroupfs breaks rootless
     # delegation). `docker inspect` still shows the values, so only reading the
@@ -283,7 +302,6 @@ def run_checks(quick=False, with_quota=False):
             "     systemctl --user restart docker",
         ))
 
-    # ------------------------------------------------------------ v1.1 (R-16..R-22)
     checks += _host_checks(cfg)
     if not quick and not need:
         checks += _sandbox_probe(cfg, with_quota=with_quota)
@@ -301,22 +319,23 @@ def run_checks(quick=False, with_quota=False):
     return checks
 
 
-# ---------------------------------------------------------------- v1.1 checks
+# ---------------------------------------------------------------- the host and a probe sandbox
 def _throwaway_repo():
     d = pathlib.Path(tempfile.mkdtemp(prefix="agent-sandbox-doctor-"))
-    subprocess.run(["git", "init", "-q", "-b", "main", str(d)], check=True)
-    subprocess.run(["git", "-C", str(d), "config", "user.email", "doctor@agent-sandbox.local"], check=True)
-    subprocess.run(["git", "-C", str(d), "config", "user.name", "agent-sandbox doctor"], check=True)
+    hostgit.git("init", "-q", "-b", "main", d).check_returncode()
     (d / "README").write_text("doctor probe\n")
-    subprocess.run(["git", "-C", str(d), "add", "README"], check=True)
-    subprocess.run(["git", "-C", str(d), "commit", "-q", "-m", "probe"], check=True)
+    for args in (("config", "user.email", "doctor@agent-sandbox.local"),
+                 ("config", "user.name", "agent-sandbox doctor"),
+                 ("add", "README"),
+                 ("commit", "-q", "-m", "probe")):
+        hostgit.run(d, *args).check_returncode()
     return d
 
 
 def _host_checks(cfg):
     checks = []
 
-    # --- git identity resolves (R-17) ---
+    # --- git identity resolves ---
     d = _throwaway_repo()
     try:
         env = mounts.git_identity_env(worktree.Workspace("doctor", d, "worktree", repo=d))
@@ -326,8 +345,7 @@ def _host_checks(cfg):
         checks.append(Check("git identity", FAIL, e.message, e.remedy or ""))
     finally:
         shutil.rmtree(d, ignore_errors=True)
-    glob_email = subprocess.run(["git", "config", "--global", "user.email"],
-                                capture_output=True, text=True).stdout.strip()
+    glob_email = hostgit.git("config", "--global", "user.email").stdout.strip()
     checks.append(Check(
         "global git identity", PASS if glob_email else WARN,
         glob_email or "not set",
@@ -335,7 +353,7 @@ def _host_checks(cfg):
                               "     Repos without a local identity cannot commit inside a sandbox.",
     ))
 
-    # --- skill mounts (R-19) ---
+    # --- skill mounts ---
     try:
         sk = mounts.skill_mounts(cfg)
         checks.append(Check("skill mounts", PASS,
@@ -343,33 +361,32 @@ def _host_checks(cfg):
     except SandboxError as e:
         checks.append(Check("skill mounts", FAIL, e.message, e.remedy or ""))
 
-    # --- agent home template (R-18) ---
+    # --- agent home template ---
     try:
-        t = agent_home._template_dir(cfg)
+        t = agent_home.template_dir(cfg)
         checks.append(Check("agent home template", PASS, str(t)))
     except SandboxError as e:
         checks.append(Check("agent home template", FAIL, e.message, e.remedy or ""))
 
-    # --- memory log (R8, KTD5): the timer runs and the last sample is fresh ---
-    # A launch fails closed on this log, so a stopped timer or a stale line
-    # is a failed launch waiting to happen, not a warning.
-    checks.append(memlog_health_check(*memlog.health(cfg)))
+    # --- memory log: the timer runs and the last sample is fresh ---
+    settings = _settings_or_none(cfg)
+    needed = settings is None or settings.enabled
+    checks.append(memlog_health_check(*memlog.health(cfg), needed=needed))
 
-    # --- admission (U7): config coherent, records honest, locks live, slice capped ---
+    # --- admission: config coherent, records honest, locks live, slice capped ---
     checks.append(admission_config_check(cfg, admission.read_state()))
     checks.append(stale_running_live(cfg))
     checks.append(project_locks_check(config.LOCK_DIR))
-    settings = _settings_or_none(cfg)
     if settings is not None:
         checks.append(slice_memory_max_check(settings, read_slice_memory_max(),
                                              slice_cgroup_dir().exists()))
 
-    # --- disk guard (KTD11): the host drive floor and, under WSL, a sparse vhdx ---
-    checks.append(host_disk_check(cfg))
+    # --- disk guard: the host drive floor and, under WSL, a sparse vhdx ---
+    checks.append(host_disk_check(cfg, needed=needed))
     if "microsoft" in platform.uname().release.lower():
         checks.append(vhdx_sparse_check(cfg))
 
-    # --- credential expiry (R-18, D18): only the expiry field is read ---
+    # --- credential expiry: only the expiry field is read ---
     f = credentials.CREDENTIALS_FILE
     if f.exists():
         try:
@@ -385,18 +402,19 @@ def _host_checks(cfg):
                 f"{'expired' if left < 0 else f'{mins} min left'}",
                 "" if not soon else
                 "The read-only credentials mount cannot persist a refresh inside a sandbox.\n"
-                "     Run `claude` on the host once to refresh before a long run, or see the\n"
-                "     README on CLAUDE_CODE_OAUTH_TOKEN if refresh proves unreliable.",
+                "     Run `claude` on the host once to refresh it before a long run\n"
+                "     (docs/design.md, Known limits).",
             ))
     return checks
 
 
-# ---------------------------------------------------------------- memlog (R8, KTD5)
-def memlog_health_check(active, fresh):
+# ---------------------------------------------------------------- memlog
+def memlog_health_check(active, fresh, needed=True):
     """The memlog timer runs and the last sample is fresh. `active` is
     whether the systemd user timer is active; `fresh` is the Freshness of the
-    log's last line. A launch fails closed on this log, so a stopped timer or
-    a stale line is a failed launch waiting to happen, not a warning."""
+    log's last line. With admission on, a launch fails closed on this log, so
+    a stopped timer or a stale line is a failed launch waiting to happen, not
+    a warning. With admission off nothing reads it: `needed` is False."""
     ok = active and fresh.fresh
     if active and fresh.fresh:
         detail = f"timer active, last sample {fresh.age_s:.0f} s old"
@@ -406,6 +424,8 @@ def memlog_health_check(active, fresh):
         detail = f"timer inactive; last sample {fresh.age_s:.0f} s old"
     else:
         detail = f"timer inactive; {fresh.reason}"
+    if not ok and not needed:
+        return Check("memlog", PASS, f"not needed, admission is off ({detail})")
     return Check(
         "memlog", PASS if ok else FAIL, detail,
         "" if ok else
@@ -413,12 +433,12 @@ def memlog_health_check(active, fresh):
         f"     Launches refuse admission until the newest line of {memlog.LOG} is fresh.")
 
 
-# ---------------------------------------------------------------- disk guard (KTD11)
-def host_disk_check(cfg, read_disk_free=memlog.disk_free):
+# ---------------------------------------------------------------- disk guard
+def host_disk_check(cfg, read_disk_free=memlog.disk_free, needed=True):
     """Every path the disk guard reads (the host drive backing the guest and
     the guest root, `memlog.disk_paths`) has the admission floor free. A
     launch refuses when any is below it or unreadable, so this is a FAIL,
-    not a warning."""
+    not a warning. With admission off nothing refuses: `needed` is False."""
     paths = memlog.disk_paths(cfg)
     path = paths[0]
     floor_gb = float(config.resolve("admission_disk_floor_gb", None, cfg))
@@ -435,6 +455,8 @@ def host_disk_check(cfg, read_disk_free=memlog.disk_free):
         f"{p}: {'free space unreadable' if free is None else f'{free / G:.1f} GiB free'}"
         for p, free in free_by_path.items())
     ok = all(free is not None and free / G >= floor_gb for free in free_by_path.values())
+    if not ok and not needed:
+        return Check("host disk", PASS, f"not needed, admission is off ({detail})")
     return Check("host disk", PASS if ok else FAIL,
                  f"{detail} (floor {floor_gb:g} GiB)", "" if ok else remedy)
 
@@ -511,15 +533,15 @@ def vhdx_sparse_check(cfg, run=fsutil_sparse_queryflag, find=vhdx_candidates):
 
 
 
-# ---------------------------------------------------------------- admission (U7)
+# ---------------------------------------------------------------- admission
 SLICE = resources.ResourceConfig.SLICE
 INSTALL_REMEDY = ("agent-sandbox admission install   (sets MemoryMax on "
                   f"{SLICE} to the budget and records it)")
-# KTD8: if rootless Docker refuses a user-manager slice as cgroup parent, the
+# If rootless Docker refuses a user-manager slice as cgroup parent, the
 # budget is held by the whole user service instead, and the owner sets that.
 SLICE_FALLBACK = (
     f"Rootless Docker did not place the container in {SLICE}, so the slice's MemoryMax\n"
-    "     does not bound the sandboxes. The KTD8 fallback is MemoryMax on the whole user\n"
+    "     does not bound the sandboxes. The fallback is MemoryMax on the whole user\n"
     "     service, set by the owner:\n"
     f"     sudo systemctl set-property user@{os.getuid()}.service MemoryMax=<budget>\n"
     "     Then the budget bounds everything this user runs, not only sandboxes.")
@@ -535,8 +557,8 @@ def _settings_or_none(cfg):
 
 
 def probe_backend():
-    """The sandbox probe's backend bypasses admission the way `--force` does
-    (KTD9): a stale memory log or a full disk is the memlog or host disk
+    """The sandbox probe's backend bypasses admission the way `--force`
+    does: a stale memory log or a full disk is the memlog or host disk
     row's finding, never a failed probe."""
     return LocalDockerBackend(force_admission=True)
 
@@ -615,7 +637,7 @@ def stale_running_check(records, container_exists, pid_alive,
     if stale:
         return Check(name, FAIL, "; ".join(stale),
                      "agent-sandbox status --reconcile   (marks them crashed through the "
-                     "re-read guard; the driver's resume finishes what they left)")
+                     "re-read guard)")
     if orphaned:
         return Check(name, WARN, "; ".join(orphaned),
                      "agent-sandbox status --reconcile   (records them as orphaned; the "
@@ -696,7 +718,7 @@ def read_slice_memory_max():
 
 
 def slice_memory_max_check(settings, show_output, cgroup_exists):
-    """When admission is on, the slice's MemoryMax equals the budget (KTD8).
+    """When admission is on, the slice's MemoryMax equals the budget.
     `show_output` is `systemctl --user show agent-sandbox.slice -p
     MemoryMax` (None when systemctl could not answer); `cgroup_exists` is
     whether the slice's cgroup directory is there, which it is not until
@@ -727,7 +749,7 @@ _CGROUP_LINE = re.compile(r"^CGROUP=(.*)$", re.M)
 
 
 def slice_cgroup_check(probe_output, settings, slice_cgroup_exists=None):
-    """The probe container ran inside agent-sandbox.slice (KTD8).
+    """The probe container ran inside agent-sandbox.slice.
 
     Reads the `CGROUP=` line the sandbox probe echoes from /proc/self/cgroup
     rather than starting a container of its own; None means the probe did
@@ -806,8 +828,8 @@ def _sandbox_probe(cfg, with_quota=False):
         if settings is not None:
             checks.append(slice_cgroup_check(out1, settings, slice_cgroup_dir().exists()))
         ok = r1.status == "completed" and "COMMIT_OK" in out1
-        on_host = subprocess.run(["git", "-C", str(ws.path), "log", "--oneline"],
-                                 capture_output=True, text=True).stdout.count("\n")
+        on_host = hostgit.run_in_worktree(
+            ws.path, ws.repo, "log", "--oneline").stdout.count("\n")
         checks.append(Check(
             "worktree sandbox commit", PASS if ok and on_host >= 2 else FAIL,
             "commit inside the sandbox is visible on the host branch" if ok and on_host >= 2
@@ -874,7 +896,7 @@ _THREADS_LINE = re.compile(r"^THREADS=(.*)$", re.M)
 
 
 def thread_env_check(probe_output, expected):
-    """A container sees the thread caps plan_for merged into its env (R10).
+    """A container sees the thread caps plan_for merged into its env.
 
     Reads the `THREADS=a,b,c,d` line the sandbox probe echoes rather than
     starting a container of its own; `expected` is the probe's
@@ -902,7 +924,7 @@ def thread_env_check(probe_output, expected):
 
 
 def _drift_checks():
-    """Existing sandboxes whose agent home predates the current image (R-18)."""
+    """Existing sandboxes whose agent home predates the current image."""
     checks = []
     drifted = []
     for rec in RunRecord.all():
@@ -912,8 +934,7 @@ def _drift_checks():
     if drifted:
         checks.append(Check(
             "agent home drift", WARN, ", ".join(drifted),
-            "These sandboxes were seeded from an older image. Re-seed with\n"
-            "     agent-sandbox rm <id> && agent-sandbox <repo>  (or keep using them knowingly).",
+            "The image files have changed since these agent homes were made. " + agent_home.DRIFT_ADVICE,
         ))
     return checks
 

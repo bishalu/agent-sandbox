@@ -1,0 +1,26 @@
+{
+  "sandbox_id": "demo-0000aaaa",
+  "created_at": "2026-01-02T00:00:00+00:00",
+  "repo": "/nonexistent/demo",
+  "workspace": "/nonexistent/worktrees/demo-0000aaaa",
+  "workspace_kind": "worktree",
+  "branch": "agent-sandbox/demo-0000aaaa",
+  "containers": [
+    {"container": "agent-sandbox-demo-0000aaaa-1000-100", "command": ["true"], "started_at": "2026-01-02T00:00:00+00:00", "finished_at": "2026-01-02T00:30:00+00:00", "exit_code": 0, "status": "completed"},
+    {"container": "agent-sandbox-demo-0000aaaa-1001-101", "command": ["true"], "started_at": "2026-01-02T01:00:00+00:00", "finished_at": "2026-01-02T01:30:00+00:00", "exit_code": 1, "status": "failed"},
+    {"container": "agent-sandbox-demo-0000aaaa-1002-102", "command": ["true"], "started_at": "2026-01-02T02:00:00+00:00", "finished_at": null, "exit_code": null, "status": "running"},
+    {"container": "agent-sandbox-demo-0000aaaa-1003-103", "command": ["true"], "started_at": "2026-01-02T03:00:00+00:00", "finished_at": "2026-01-02T03:30:00+00:00", "exit_code": 137, "status": "timed_out"},
+    {"container": "agent-sandbox-demo-0000aaaa-1004-104", "command": ["true"], "started_at": "2026-01-02T04:00:00+00:00", "finished_at": null, "exit_code": null, "status": "running"},
+    {"container": "agent-sandbox-demo-0000aaaa-1005-105", "command": ["true"], "started_at": "2026-01-02T05:00:00+00:00", "finished_at": null, "exit_code": null, "status": "running"},
+    {"container": "agent-sandbox-demo-0000aaaa-1006-106", "command": ["true"], "started_at": "2026-01-02T06:00:00+00:00", "finished_at": "2026-01-02T06:30:00+00:00", "exit_code": 0, "status": "completed"},
+    {"container": "agent-sandbox-demo-0000aaaa-1007-107", "command": ["true"], "started_at": "2026-01-02T07:00:00+00:00", "finished_at": "2026-01-02T07:30:00+00:00", "exit_code": 143, "status": "failed"}
+  ],
+  "started_at": "2026-01-02T07:00:00+00:00",
+  "finished_at": "2026-01-02T07:30:00+00:00",
+  "exit_code": 143,
+  "status": "failed",
+  "logs": {
+    "stdout": "/nonexistent/runs/demo-0000aaaa/stdout.log",
+    "stderr": "/nonexistent/runs/demo-0000aaaa/stderr.log"
+  }
+}

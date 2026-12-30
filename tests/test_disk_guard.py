@@ -1,8 +1,8 @@
-"""disk guard (KTD11): admission refuses on a host or guest disk below the
+"""disk guard: admission refuses on a host or guest disk below the
 floor, the memory log records disk_free per sample, and doctor checks the
 host drive and, under WSL, that the distro's vhdx is sparse.
 
-Every reading is injected (KTD9): no shutil.disk_usage on a real path the
+Every reading is injected: no shutil.disk_usage on a real path the
 test did not choose, no cmd.exe, no /proc/version.
 """
 
@@ -20,7 +20,7 @@ PLAIN_VERSION = "Linux version 6.1.0-21-amd64 (debian-kernel@lists.debian.org) #
 
 
 def sample(disk_free=None):
-    return memlog.Sample(boot_id=BOOT, monotonic=1000.0, time="2026-09-13T16:00:00+00:00",
+    return memlog.Sample(boot_id=BOOT, monotonic=1000.0, time="2026-01-02T16:00:00+00:00",
                          mem_available=40 * G, swap_free=16 * G, containers={},
                          disk_free=disk_free or {})
 
@@ -310,7 +310,7 @@ def test_doctor_host_disk_off_wsl_reads_the_root_once(clean_env, monkeypatch):
 
 
 # ---------------------------------------------------------------- doctor: vhdx sparse
-VHDX = "/mnt/c/Users/bishal/AppData/Local/wsl/{abc}/ext4.vhdx"
+VHDX = "/mnt/c/Users/someone/AppData/Local/wsl/{abc}/ext4.vhdx"
 
 
 def test_vhdx_not_sparse_fails_with_the_owner_remedy():
@@ -356,7 +356,7 @@ def test_vhdx_candidates_honour_the_config_key_and_the_glob():
 
 
 def test_windows_path_for_fsutil():
-    assert doctor.windows_path(VHDX) == r"C:\Users\bishal\AppData\Local\wsl\{abc}\ext4.vhdx"
+    assert doctor.windows_path(VHDX) == r"C:\Users\someone\AppData\Local\wsl\{abc}\ext4.vhdx"
     assert doctor.windows_path("/mnt/d/x/ext4.vhdx") == r"D:\x\ext4.vhdx"
     assert doctor.windows_path("/home/x/ext4.vhdx") == "/home/x/ext4.vhdx"
 

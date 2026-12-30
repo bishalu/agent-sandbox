@@ -1,0 +1,132 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 5 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    name: Unit tests (Python ${{ matrix.python }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.13"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: ${{ matrix.python }}
+      # The container tests have their own job and fail in CI without a daemon.
+      - run: uv run --locked pytest -q --ignore=tests/integration
+
+  rootless:
+    name: Real containers on rootless Docker
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The next two steps are the README's setup section, in its order except
+      # where a comment says otherwise.
+      - name: Install Docker's packages and turn the rootful daemon off
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ca-certificates curl iptables uidmap dbus-user-session slirp4netns fuse-overlayfs
+          sudo install -m 0755 -d /etc/apt/keyrings
+          sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+          sudo chmod a+r /etc/apt/keyrings/docker.asc
+          codename="$(. /etc/os-release && echo "$VERSION_CODENAME")"
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $codename stable" \
+            | sudo tee /etc/apt/sources.list.d/docker.list
+          sudo apt-get update
+          sudo apt-get install -y docker-ce docker-ce-cli docker-ce-rootless-extras containerd.io
+          sudo systemctl disable --now docker.service docker.socket
+          # The runner's user is in the docker group, so the setup tool takes
+          # the socket file left behind for a running rootful daemon.
+          sudo rm -f /var/run/docker.sock
+
+      - name: Set up the rootless daemon
+        run: |
+          # A runner has no login session. Lingering, the README's last step,
+          # comes first here because it starts the user's systemd.
+          sudo loginctl enable-linger "$USER"
+          sudo systemctl start "user@$(id -u).service"
+          XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export XDG_RUNTIME_DIR
+          dockerd-rootless-setuptool.sh install
+          systemctl --user enable --now docker
+          {
+            echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR"
+            echo "DOCKER_HOST=unix://$XDG_RUNTIME_DIR/docker.sock"
+          } >> "$GITHUB_ENV"
+
+      - name: Prove this runner enforces resource limits
+        run: |
+          docker info --format 'cgroup v{{.CgroupVersion}}, driver {{.CgroupDriver}}, {{json .SecurityOptions}}'
+          limited=(docker run --rm --cpus 1 --memory 64m --memory-swap 64m --pids-limit 32 ubuntu:24.04)
+
+          echo "Limits the kernel holds for a container:"
+          "${limited[@]}" sh -c 'cd /sys/fs/cgroup && grep . memory.max pids.max cpu.max' | tee limits.txt
+          printf '%s\n' memory.max:67108864 pids.max:32 'cpu.max:100000 100000' | diff - limits.txt
+
+          echo "A process that holds 256 MB must be killed (exit 137):"
+          code=0
+          "${limited[@]}" sh -c 'head -c 256M /dev/zero | tail -n 1 > /dev/null' || code=$?
+          echo "exit $code"
+          test "$code" -eq 137
+
+          echo "The process limit must refuse a fork:"
+          # shellcheck disable=SC2016 # the variables are perl's
+          "${limited[@]}" perl -e 'for (1..64) { my $p = fork; if (!defined $p) { print "refused: $!\n"; exit 0 } if (!$p) { sleep 60; exit } } exit 1'
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.13"
+      - name: Run the container tests
+        run: uv run --locked pytest -v tests/integration
+
+      - name: Show the daemon's log
+        if: failure()
+        run: journalctl --user --unit docker --no-pager --lines 200
+
+  image:
+    name: Full image build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Decide whether to build (weekly, or the image files changed)
+        id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          # A pull request is checked out as a merge, so its first parent is the base.
+          BASE: ${{ github.event_name == 'push' && github.event.before || 'HEAD^1' }}
+        run: |
+          if [ "$EVENT" != schedule ] && git diff --quiet "$BASE" HEAD -- agent_sandbox/image; then
+            echo "The image files did not change."
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build the image
+        if: steps.decide.outputs.build == 'true'
+        run: docker build --tag agent-sandbox:base agent_sandbox/image

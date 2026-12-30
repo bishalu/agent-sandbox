@@ -1,8 +1,8 @@
 """Resource configuration: parsing, defaults, and docker argv rendering.
 
-Defaults per spec R-03: cpus 8, memory 16g, pids 2048, timeout 12h.
-Deliberately generous — this substrate exists because remote dev boxes were
-adding wall-clock overhead, so it must not behave like a tiny CI container.
+Defaults: cpus 8, or all of them on a smaller machine; memory 16g, pids 2048, timeout 12h.
+Deliberately generous: an agent runs whole builds and test suites, so a
+sandbox must not behave like a tiny CI container.
 """
 
 import re
@@ -47,7 +47,7 @@ class ResourceConfig:
     """Resolved limits for one run."""
 
     # Every managed container runs under this user slice when admission is on,
-    # so the slice's MemoryMax holds the budget continuously (KTD8).
+    # so the slice's MemoryMax holds the budget continuously.
     SLICE = "agent-sandbox.slice"
 
     def __init__(self, cpus=None, memory=None, pids=None, timeout=None, cfg=None,
@@ -59,35 +59,35 @@ class ResourceConfig:
         self.pids = int(config.resolve("pids", pids, cfg))
         self.timeout_raw = str(config.resolve("timeout", timeout, cfg))
         self.timeout = parse_duration(self.timeout_raw)
-        # Swap allowance defaults to the memory limit itself: no swap (KTD8).
+        # Swap allowance defaults to the memory limit itself: no swap.
         swap = config.resolve("memory_swap", memory_swap, cfg)
         self.memory_swap = str(swap) if swap is not None else self.memory
         self.cgroup_parent = (self.SLICE
                               if config.as_bool(config.resolve("admission_enabled", None, cfg))
                               else None)
-        # Validate eagerly so a bad value fails before a container is created.
-        float(self.cpus)
         self.memory_bytes = parse_memory(self.memory)
-        if self.memory_swap != "-1":
-            parse_memory(self.memory_swap)
+        if self.memory_swap != "-1" and parse_memory(self.memory_swap) < self.memory_bytes:
+            raise SandboxError(
+                f"memory_swap ({self.memory_swap}) is below memory ({self.memory})",
+                "It is the total of memory and swap. Leave it out for no swap.")
 
     # Compute libraries default to one thread per host core, which inside a
     # --cpus limited container means N threads fighting over a fraction of a
     # core each. Four is where the libraries stop scaling on this workload
-    # anyway (KTD6).
+    # anyway.
     THREAD_CAP = 4
     THREAD_VARS = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS",
                    "MKL_NUM_THREADS", "AGENT_SANDBOX_THREADS")
 
     def thread_env(self):
-        """Thread caps for compute libraries, derived from the CPU limit (R10).
+        """Thread caps for compute libraries, derived from the CPU limit.
 
         `min(cpus, 4)`, floored to whole threads and never below one. The
         three standard variables cover OpenMP, OpenBLAS and MKL;
         `AGENT_SANDBOX_THREADS` is the documented handle for libraries that
         read no standard variable (onnxruntime), so a project sets its own
         thread count from it. `AGENT_SANDBOX_CPUS` keeps its existing meaning
-        as the host-side CPU override (SPEC R-03).
+        as the host-side CPU override.
         """
         n = max(1, min(int(float(self.cpus)), self.THREAD_CAP))
         return {k: str(n) for k in self.THREAD_VARS}

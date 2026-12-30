@@ -1,8 +1,9 @@
 """state: the derived per-entry and per-sandbox state, the guarded write-back,
-and the `status` command over them (R6, R7, KTD4).
+and the `status` command over them.
 
-Every probe is injected: no Docker, no os.kill, a fixed clock. The two
-fixtures under tests/fixtures/runs are the real 2026-09-13 records, copied.
+Every probe is injected: no Docker, no os.kill, a fixed clock. The two records
+under tests/fixtures/runs are made up: one finished with stale entries in its
+history, one whose newest container vanished. Neither has a pid.
 """
 
 import datetime
@@ -17,7 +18,7 @@ from agent_sandbox import cleanup, cli, state
 from agent_sandbox.metadata import RunRecord
 
 FIXTURES = pathlib.Path(__file__).parent / "fixtures" / "runs"
-NOW = datetime.datetime(2026, 9, 13, 20, 0, 0, tzinfo=datetime.timezone.utc)
+NOW = datetime.datetime(2026, 1, 2, 20, 0, 0, tzinfo=datetime.timezone.utc)
 TIMEOUT, INTERVAL = 1800.0, 30.0
 
 
@@ -43,7 +44,7 @@ def derive(e, exists, alive):
 
 @pytest.fixture
 def home(home):
-    """The shared home, its runs/ dir holding copies of the two real
+    """The shared home, its runs/ dir holding copies of the two
     records, so a write-back never touches the fixtures or the host's
     own runs."""
     runs = home / "runs"
@@ -81,7 +82,7 @@ def test_running_with_container_up_and_pid_dead_is_orphaned():
 
 
 def test_running_with_pid_unrecorded_stays_running_when_container_is_up():
-    # Records written before U1 carry no pid; without one, orphaned cannot
+    # Older records carry no pid; without one, orphaned cannot
     # be told from running, and the evidence says so.
     d = derive(entry(pid=None), exists=True, alive=None)
     assert d.state == "running" and "unrecorded" in d.evidence
@@ -124,40 +125,37 @@ def test_already_corrected_entries_are_stable():
 
 
 # ---------------------------------------------------------------- derive_record
-def test_0439a7a7_is_finished_with_its_stale_running_entries_crashed(home):
-    rec = RunRecord.load("vibeset-dj-0439a7a7")
+def test_a_finished_record_has_its_stale_running_entries_crashed(home):
+    rec = RunRecord.load("demo-0000aaaa")
     d = derive_all(rec)
     assert d.state == "finished"
     assert d.recorded_status == "failed" and d.status == "failed"
-    assert d.newest.state == "finished" and d.newest.index == 16
+    assert d.newest.state == "finished" and d.newest.index == 7
     crashed = [e for e in d.entries if e.corrected == "crashed"]
-    # The plan's text says seven; the record holds six entries left at
-    # `running` with no finished_at. Asserting what the record shows.
-    assert len(crashed) == 6
-    assert [e.index for e in crashed] == [2, 6, 8, 9, 10, 15]
+    assert [e.index for e in crashed] == [2, 4, 5]
     assert all(e.recorded == "running" for e in crashed)
-    assert d.changed and len(d.changes) == 6 and d.status_change is None
+    assert d.changed and len(d.changes) == 3 and d.status_change is None
 
 
-def test_ecfa0e5c_is_crashed_and_its_top_level_status_follows(home):
-    rec = RunRecord.load("vibeset-dj-ecfa0e5c")
+def test_a_vanished_container_is_a_crash_and_the_top_level_status_follows(home):
+    rec = RunRecord.load("demo-0000bbbb")
     d = derive_all(rec)
     assert d.state == "crashed"
     assert d.recorded_status == "running" and d.status == "crashed"
-    assert d.newest.container == "agent-sandbox-vibeset-dj-ecfa0e5c-1789328590-63148"
+    assert d.newest.container == "agent-sandbox-demo-0000bbbb-1001-101"
     assert "not found" in d.newest.evidence
     assert d.status_change == ("running", "crashed")
 
 
 def test_sandbox_state_comes_from_the_newest_entry(home):
     # The newest entry alive: the sandbox is running even with stale history.
-    rec = RunRecord.load("vibeset-dj-0439a7a7")
-    rec.add_container("agent-sandbox-vibeset-dj-0439a7a7-1-1", "runc", ["claude"],
+    rec = RunRecord.load("demo-0000aaaa")
+    rec.add_container("agent-sandbox-demo-0000aaaa-1-1", "runc", ["claude"],
                       pid=os.getpid())
     rec.start()
-    d = derive_all(rec, names={"agent-sandbox-vibeset-dj-0439a7a7-1-1"})
+    d = derive_all(rec, names={"agent-sandbox-demo-0000aaaa-1-1"})
     assert d.state == "running" and d.status == "running"
-    assert len([e for e in d.changes]) == 6      # history is still corrected
+    assert len([e for e in d.changes]) == 3      # history is still corrected
 
 
 def test_record_without_entries_derives_from_its_own_status(home):
@@ -176,14 +174,14 @@ def probes(names=(), dead_pids=()):
 
 
 def test_reconcile_writes_once_and_a_second_derive_is_idempotent(home):
-    path = home / "vibeset-dj-0439a7a7" / "run.json"
+    path = home / "demo-0000aaaa" / "run.json"
     before = json.loads(path.read_text())
     r = state.reconcile(path, **probes())
-    assert r.written and len(r.changes) == 6
+    assert r.written and len(r.changes) == 3
     after = json.loads(path.read_text())
     assert after["status"] == "failed"
     corrected = [c for c in after["containers"] if c["status"] == "crashed"]
-    assert len(corrected) == 6
+    assert len(corrected) == 3
     assert all(c["evidence"] and c["reconciled_at"] for c in corrected)
     assert not (path.parent / "run.json.tmp").exists()
     # Everything not corrected is byte-for-byte what was there.
@@ -191,7 +189,7 @@ def test_reconcile_writes_once_and_a_second_derive_is_idempotent(home):
         if c["status"] != "crashed":
             assert c == before["containers"][i]
 
-    again = state.derive_record(RunRecord.load("vibeset-dj-0439a7a7"), **probes())
+    again = state.derive_record(RunRecord.load("demo-0000aaaa"), **probes())
     assert not again.changed and again.state == "finished"
     r2 = state.reconcile(path, **probes())
     assert not r2.written and r2.reason == "nothing to change"
@@ -199,7 +197,7 @@ def test_reconcile_writes_once_and_a_second_derive_is_idempotent(home):
 
 
 def test_reconcile_corrects_the_top_level_status(home):
-    path = home / "vibeset-dj-ecfa0e5c" / "run.json"
+    path = home / "demo-0000bbbb" / "run.json"
     r = state.reconcile(path, **probes())
     assert r.written and r.state == "crashed"
     data = json.loads(path.read_text())
@@ -208,7 +206,7 @@ def test_reconcile_corrects_the_top_level_status(home):
 
 
 def test_reconcile_writes_nothing_when_the_record_changed_under_it(home, monkeypatch):
-    path = home / "vibeset-dj-ecfa0e5c" / "run.json"
+    path = home / "demo-0000bbbb" / "run.json"
     original = path.read_text()
     real_load = RunRecord.load_path
 
@@ -239,20 +237,20 @@ def test_reconcile_writes_nothing_when_the_record_changed_under_it(home, monkeyp
 
 
 def test_mark_entry_guard_refuses_a_changed_entry(home):
-    rec = RunRecord.load("vibeset-dj-ecfa0e5c")
-    other = RunRecord.load("vibeset-dj-ecfa0e5c")
+    rec = RunRecord.load("demo-0000bbbb")
+    other = RunRecord.load("demo-0000bbbb")
     other.finish_container(0, "completed").save()
     assert rec.mark_entry(1, status="crashed", evidence="gone") is False
     assert json.loads(rec.file.read_text())["containers"][1]["status"] == "completed"
     # With the entry as read, the write lands and rec's copy follows.
-    fresh = RunRecord.load("vibeset-dj-ecfa0e5c")
+    fresh = RunRecord.load("demo-0000bbbb")
     assert fresh.mark_entry(1, status="crashed", evidence="gone") is True
     assert fresh.data["containers"][1]["evidence"] == "gone"
     assert json.loads(fresh.file.read_text())["containers"][1]["status"] == "crashed"
 
 
 def test_mark_entry_guard_refuses_a_missing_record(home):
-    rec = RunRecord.load("vibeset-dj-ecfa0e5c")
+    rec = RunRecord.load("demo-0000bbbb")
     rec.file.unlink()
     assert rec.mark_entry(1, status="crashed") is False
 
@@ -272,19 +270,19 @@ def test_status_json_lists_every_sandbox_with_its_derived_state(home, fake_probe
     assert cli.main(["status", "--json"]) == 0
     out = json.loads(capsys.readouterr().out)
     by_id = {s["sandbox_id"]: s for s in out}
-    a = by_id["vibeset-dj-0439a7a7"]
+    a = by_id["demo-0000aaaa"]
     assert a["state"] == "finished"
     assert a["newest"]["status"] == "failed" and a["newest"]["state"] == "finished"
-    assert a["newest"]["stdout_offset_start"] is None    # pre-U1 record
+    assert a["newest"]["stdout_offset_start"] is None    # recorded without offsets
     assert a["tags"] == {} and a["logs"]["stdout"].endswith("stdout.log")
-    assert a["corrections"] == 6 and a["reconciled"] is None
-    assert len(a["entries"]) == 17
-    b = by_id["vibeset-dj-ecfa0e5c"]
+    assert a["corrections"] == 3 and a["reconciled"] is None
+    assert len(a["entries"]) == 8
+    b = by_id["demo-0000bbbb"]
     assert b["state"] == "crashed" and b["status"] == "crashed"
     assert b["recorded_status"] == "running"
     assert "not found" in b["newest"]["evidence"]
     # Nothing written without --reconcile.
-    assert json.loads((home / "vibeset-dj-ecfa0e5c" / "run.json").read_text())["status"] == "running"
+    assert json.loads((home / "demo-0000bbbb" / "run.json").read_text())["status"] == "running"
 
 
 def test_status_table_has_one_row_per_sandbox(home, fake_probes, capsys):
@@ -292,29 +290,29 @@ def test_status_table_has_one_row_per_sandbox(home, fake_probes, capsys):
     out = capsys.readouterr().out.splitlines()
     assert out[0].startswith("SANDBOX ID")
     rows = {l.split()[0]: l for l in out[1:]}
-    assert "finished" in rows["vibeset-dj-0439a7a7"]
-    assert "crashed" in rows["vibeset-dj-ecfa0e5c"]
+    assert "finished" in rows["demo-0000aaaa"]
+    assert "crashed" in rows["demo-0000bbbb"]
 
 
 def test_status_filters_by_sandbox_id(home, fake_probes, capsys):
-    assert cli.main(["status", "vibeset-dj-ecfa0e5c", "--json"]) == 0
+    assert cli.main(["status", "demo-0000bbbb", "--json"]) == 0
     out = json.loads(capsys.readouterr().out)
-    assert [s["sandbox_id"] for s in out] == ["vibeset-dj-ecfa0e5c"]
+    assert [s["sandbox_id"] for s in out] == ["demo-0000bbbb"]
     assert cli.main(["status", "nope-1", "--json"]) == 1
 
 
 def test_status_reconcile_writes_the_corrections(home, fake_probes, capsys):
     assert cli.main(["status", "--reconcile", "--json"]) == 0
     out = {s["sandbox_id"]: s for s in json.loads(capsys.readouterr().out)}
-    assert out["vibeset-dj-ecfa0e5c"]["reconciled"]["written"] is True
-    assert out["vibeset-dj-0439a7a7"]["reconciled"]["changes"] == 6
-    data = json.loads((home / "vibeset-dj-ecfa0e5c" / "run.json").read_text())
+    assert out["demo-0000bbbb"]["reconciled"]["written"] is True
+    assert out["demo-0000aaaa"]["reconciled"]["changes"] == 3
+    data = json.loads((home / "demo-0000bbbb" / "run.json").read_text())
     assert data["status"] == "crashed"
     # A second pass has nothing left to write.
     assert cli.main(["status", "--reconcile", "--json"]) == 0
     out = {s["sandbox_id"]: s for s in json.loads(capsys.readouterr().out)}
-    assert out["vibeset-dj-ecfa0e5c"]["reconciled"] is None
-    assert out["vibeset-dj-ecfa0e5c"]["corrections"] == 0
+    assert out["demo-0000bbbb"]["reconciled"] is None
+    assert out["demo-0000bbbb"]["corrections"] == 0
 
 
 def test_status_is_in_known_and_the_shorthand_still_routes_to_run(home, fake_probes):
@@ -324,11 +322,10 @@ def test_status_is_in_known_and_the_shorthand_still_routes_to_run(home, fake_pro
 # ---------------------------------------------------------------- survey
 def test_survey_reports_the_derived_state(home, monkeypatch):
     monkeypatch.setattr(cleanup.worktree, "has_uncommitted_work", lambda p: False)
-    monkeypatch.setattr(cleanup.worktree, "unpushed_commits", lambda p: 0)
-    s = cleanup.survey(older_than_days=0, container_exists=lambda n: False,
-                       pid_alive=lambda p: None)
+    monkeypatch.setattr(cleanup.worktree, "unpushed_commits", lambda p: [])
+    s = cleanup.survey(older_than_days=0, containers=dict, pid_alive=lambda p: None)
     rows = {r["id"]: r for r in s["removable"] + s["protected"] + s["young"]}
-    assert rows["vibeset-dj-ecfa0e5c"]["state"] == "crashed"
-    assert rows["vibeset-dj-ecfa0e5c"]["status"] == "crashed"
-    assert rows["vibeset-dj-0439a7a7"]["state"] == "finished"
-    assert rows["vibeset-dj-0439a7a7"]["status"] == "failed"
+    assert rows["demo-0000bbbb"]["state"] == "crashed"
+    assert rows["demo-0000bbbb"]["status"] == "crashed"
+    assert rows["demo-0000aaaa"]["state"] == "finished"
+    assert rows["demo-0000aaaa"]["status"] == "failed"

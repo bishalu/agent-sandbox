@@ -1,6 +1,11 @@
-"""resources: thread caps derived from the CPU limit (R10, KTD6), and their
-route into every container's env through mounts.plan_for and the doctor's
+"""resources: the default CPU limit, the thread caps derived from the limit, and
+their route into every container's env through mounts.plan_for and the doctor's
 probe-output check. Pure: no Docker, no git."""
+
+import json
+import os
+import subprocess
+import sys
 
 import pytest
 
@@ -18,6 +23,38 @@ def cfg(tmp_path, monkeypatch, clean_env):
 
 def res(cpus, cfg):
     return resources.ResourceConfig(cpus=cpus, memory="1g", pids=64, timeout="1h", cfg=cfg)
+
+
+# ---------------------------------------------------------------- the CPU default
+@pytest.mark.parametrize("machine, given, expected", [
+    (4, {}, "4"),                       # Docker refuses more than the machine has
+    (8, {}, "8"),
+    (32, {}, "8"),
+    (None, {}, "8"),                    # the count is unknown
+    # A value the user set is passed on as it is, for Docker to judge.
+    (4, {"config": 12}, "12"),
+    (4, {"config": 12, "env": "10"}, "10"),
+    (4, {"config": 12, "env": "10", "flag": "6"}, "6"),
+])
+def test_only_the_built_in_cpu_default_is_capped_at_the_machine(tmp_path, machine, given, expected):
+    """In a new process, because the default is worked out on import."""
+    if "config" in given:
+        (tmp_path / "config.json").write_text(json.dumps({"cpus": given["config"]}))
+    env = {k: v for k, v in os.environ.items() if not k.startswith("AGENT_SANDBOX_")}
+    env["AGENT_SANDBOX_HOME"] = str(tmp_path)
+    if "env" in given:
+        env["AGENT_SANDBOX_CPUS"] = given["env"]
+    p = subprocess.run([sys.executable, "-c", f"""if True:
+        import os
+        os.cpu_count = lambda: {machine}
+        from agent_sandbox import cli, resources
+        print(resources.ResourceConfig(cpus={given.get("flag")!r}).docker_args()[:2])
+        cli.main(["config", "show"])"""], env=env, capture_output=True, text=True)
+    assert p.returncode == 0, p.stderr
+    args, shown = p.stdout.split("\n", 1)
+    assert args == str(["--cpus", expected])
+    if set(given) <= {"config"}:        # `config show` prints the file over the defaults
+        assert str(json.loads(shown)["cpus"]) == expected
 
 
 # ---------------------------------------------------------------- thread_env

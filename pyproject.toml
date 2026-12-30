@@ -1,0 +1,28 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "agent-sandbox"
+dynamic = ["version"]
+description = "Run a coding agent on your repository in a disposable rootless-Docker container, on its own branch"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Bishal Upadhyaya" }]
+
+[project.scripts]
+agent-sandbox = "agent_sandbox.cli:main"
+
+[dependency-groups]
+dev = ["hatchling", "pytest"]
+
+[tool.hatch.version]
+path = "agent_sandbox/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["agent_sandbox"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

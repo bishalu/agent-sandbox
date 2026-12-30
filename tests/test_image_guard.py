@@ -1,15 +1,16 @@
-"""image: the build guard (R10, KTD7). One helper both build paths call;
+"""image: the build guard. One helper both build paths call;
 `ensure` consults it before a fingerprint-triggered rebuild. The container
 list is injected, so no Docker is touched."""
 
 import json
+import subprocess
 
 import pytest
 
-from agent_sandbox import config, image
+from agent_sandbox import cli, config, image
 from agent_sandbox.errors import ImageError
 
-RUNNING = {"id": "abc123", "name": "agent-sandbox-vibeset-dj-0439a7a7", "status": "Up 3 hours"}
+RUNNING = {"id": "abc123", "name": "agent-sandbox-demo-0000aaaa", "status": "Up 3 hours"}
 EXITED = {"id": "def456", "name": "agent-sandbox-old-1111", "status": "Exited (0) 2 days ago"}
 
 
@@ -96,3 +97,35 @@ def test_ensure_fresh_fingerprint_neither_lists_nor_builds(state, builds):
     state("fp-current")
     assert image.ensure(quiet=True, list_containers=never_listed) == config.IMAGE_NAME
     assert builds == []
+
+
+# ---------------------------------------------------------------- custom images
+CUSTOM = "my/custom:1"
+
+
+def test_ensure_never_builds_over_an_existing_custom_image(state, builds):
+    state("fp-old")
+    assert image.ensure(CUSTOM, quiet=True, list_containers=never_listed) == CUSTOM
+    assert builds == []
+
+
+def test_ensure_missing_custom_image_is_an_error_naming_it(state, builds, monkeypatch):
+    monkeypatch.setattr(image, "exists", lambda image=None: False)
+    with pytest.raises(ImageError) as ei:
+        image.ensure(CUSTOM, quiet=True, list_containers=never_listed)
+    assert CUSTOM in ei.value.message
+    assert builds == []
+
+
+def test_build_command_tags_only_the_tools_own_image(state, monkeypatch):
+    """A configured custom image does not redirect `build` onto its tag."""
+    calls = []
+    monkeypatch.setenv("AGENT_SANDBOX_IMAGE", CUSTOM)
+    monkeypatch.setattr(cli.LocalDockerBackend, "preflight", lambda self: True)
+    monkeypatch.setattr(image, "refuse_build_while_running", lambda *a, **k: [])
+    monkeypatch.setattr(image.subprocess, "run", lambda args, **k: calls.append(args)
+                        or subprocess.CompletedProcess(args, 0, "", ""))
+    assert cli.main(["build"]) == 0
+    (argv,) = calls
+    assert argv[argv.index("-t") + 1] == config.IMAGE_NAME
+    assert CUSTOM not in argv
