@@ -18,10 +18,9 @@ record all use.
 
 import os
 import pathlib
-import re
 
 from . import config, hostgit
-from .errors import MountError, SandboxError
+from .errors import MountError
 
 # Where the container's HOME lives; mirrors credentials.CONTAINER_HOME.
 CONTAINER_HOME = "/root"
@@ -208,15 +207,7 @@ def container_env(cfg):
     Not for secrets: the values are on the docker command line, which any user
     of the machine can list. A secret belongs in a file named by `worktree_seed`.
     """
-    env = config.resolve("container_env", None, cfg)
-    if not isinstance(env, dict) or not all(
-            re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) and isinstance(value, str)
-            for name, value in env.items()):
-        raise SandboxError(
-            "container_env in config.json must map variable names to strings",
-            'Example: "container_env": {"TOOLS_HOME": "/opt/tools"}',
-        )
-    return env
+    return config.resolve("container_env", None, cfg)
 
 
 # ---------------------------------------------------------------- git identity

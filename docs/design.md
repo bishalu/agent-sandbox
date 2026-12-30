@@ -19,7 +19,7 @@ worktree. `--direct` uses the live checkout and has no worktree at all.
 `run` makes a sandbox or picks the one the repository already has. `enter` names one. From there both go through one
 function, `_launch` in `cli.py`, in this order:
 
-1. Read the settings, check that Docker answers and is rootless, and build the image if it is missing or its files
+1. Check the folder or repository, read the settings, check that Docker answers and is rootless, and build the image if it is missing or its files
    changed. A custom image is only looked for. A failure here leaves no worktree or branch behind. `enter` reopens its
    sandbox before the image step, so that nothing removes it during a build.
 2. Make or reopen the workspace, and save its record so that `list` and `rm` can see it whatever happens next.
@@ -32,7 +32,8 @@ function, `_launch` in `cli.py`, in this order:
 8. If admission is on, wait for memory or refuse. Then start the container.
 9. When it has ended, compare the shared `.git` with the note. See [below](#the-shared-git-directory).
 
-A command gets the terminal if standard input, output and error are all terminals and `--json` is not given. A shell always
+A command gets the terminal if standard input, output and error are all terminals, it was not started with `&`, and
+`--json` is not given. A shell always
 gets the input. In both cases the output goes straight to the user and is not logged, and in a terminal Ctrl-C goes to the
 program inside. Any other command gets no input, its output is logged in `runs/<id>/` and Ctrl-C kills the container. The
 timeout is the same for all of them. Nothing limits the size of the logs.

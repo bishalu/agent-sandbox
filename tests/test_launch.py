@@ -123,6 +123,7 @@ def terminal(monkeypatch):
     def terminal(*names):
         for name in ("stdin", "stdout", "stderr"):
             monkeypatch.setattr(getattr(sys, name), "isatty", lambda on=name in names: on)
+        monkeypatch.setattr(cli, "_in_foreground", lambda: True)
     return terminal
 
 
@@ -158,6 +159,54 @@ def test_a_bad_network_or_image_stops_a_run_before_anything_exists(
     branches = subprocess.run(["git", "-C", str(repo), "branch", "--list", "agent-sandbox/*"],
                               capture_output=True, text=True, check=True).stdout
     assert branches == ""
+
+
+def test_a_command_with_no_input_at_all_runs(launch, repo, monkeypatch):
+    monkeypatch.setattr(sys, "stdin", None)          # what Python makes of `<&-`
+    argv, _ = launch(str(repo), "--", "true")
+    assert "-it" not in argv
+
+
+def test_a_command_started_with_an_ampersand_does_not_get_the_terminal():
+    """On a real terminal: this process group in front, then one that is not."""
+    code = ("import os; from agent_sandbox.cli import _in_foreground as f\n"
+            "front = f()\n"
+            "if os.fork() == 0:\n"
+            "    os.setpgid(0, 0); print('front', front, 'behind', f(), flush=True); os._exit(0)\n"
+            "os.wait()")
+    p = subprocess.run([sys.executable, "-c",
+                        f"import pty, sys; pty.spawn([sys.executable, '-c', {code!r}])"],
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+    assert "front True behind False" in p.stdout, p
+
+
+@pytest.mark.parametrize("target, says", [
+    (["lsit"], "does not exist"), (["plain", "--direct"], "requires a git repository"),
+    (["empty"], "no commits"), (["nameless"], "no git identity")])
+def test_a_target_that_cannot_work_is_refused_before_an_image_is_built(
+        launch, repo, monkeypatch, target, says, capfd):
+    monkeypatch.setattr(image, "ensure", lambda *a, **kw: pytest.fail("built an image"))
+    monkeypatch.chdir(config.HOME)
+    (config.HOME / "plain").mkdir()
+    for name in ("empty", "nameless"):
+        subprocess.run(["git", "init", "-q", name], check=True)
+    subprocess.run(["git", "-C", "nameless", "-c", "user.name=T", "-c", "user.email=t@example.com",
+                    "commit", "-q", "--allow-empty", "-m", "init"], check=True)
+    assert cli.main([*target, "--", "true"]) == 1
+    assert says in capfd.readouterr().err
+    assert not config.WORKTREES.exists()
+
+
+def test_what_the_agent_left_is_named_even_when_the_launch_fails(launch, repo, monkeypatch, capfd):
+    def run(self, spec):
+        (repo / ".git" / "rebase-merge").mkdir()
+        raise KeyboardInterrupt
+    monkeypatch.setattr(cli.LocalDockerBackend, "run", run)
+    try:
+        cli.main([str(repo), "--", "true"])
+    except KeyboardInterrupt:
+        pass
+    assert "rebase-merge" in capfd.readouterr().err
 
 
 def test_the_folder_with_the_logs_is_private(launch, repo):

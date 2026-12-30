@@ -159,6 +159,9 @@ def cmd_run(args, command):
     if worktree.on_windows_filesystem(target) and not args.json:
         _eprint(f"{PROG}: warning: {target} is on the Windows filesystem (/mnt).")
         _eprint("  → Expect slower I/O. A WSL-native clone (e.g. under ~/) is much faster.")
+    target, root = worktree.check_target(target, args.direct)
+    if root:
+        mounts.git_identity_env(worktree.Workspace("new", root, "worktree", repo=root))
     return _launch(args, command, lambda: worktree.create(target, direct=args.direct))
 
 
@@ -174,6 +177,12 @@ def cmd_enter(args, command):
 
 
 # ---------------------------------------------------------------- launch
+def _in_foreground():
+    """Whether this process may read its terminal. One started with `&` may not:
+    a command that was given the terminal would be suspended."""
+    return os.tcgetpgrp(sys.stdin.fileno()) == os.getpgrp()
+
+
 def _launch(args, command, open_workspace, exists=False):
     """Run one container in the workspace `open_workspace` makes or reopens.
 
@@ -196,6 +205,7 @@ def _launch(args, command, open_workspace, exists=False):
                                    args.timeout, cfg)
     tags = _parse_tags(args.tag)
     mounts.skill_mounts(cfg)
+    agent_home.template_dir(cfg)
     variables = mounts.container_env(cfg)
     backend = LocalDockerBackend(strict_caps=args.strict_caps,
                                  force_admission=args.force, wait=args.wait)
@@ -205,7 +215,7 @@ def _launch(args, command, open_workspace, exists=False):
     # A command started from a terminal gets it, as a shell does. Otherwise its
     # output is captured, so that a pipe or --json receives it.
     interactive = not command or (not args.json and all(
-        s.isatty() for s in (sys.stdin, sys.stdout, sys.stderr)))
+        s and s.isatty() for s in (sys.stdin, sys.stdout, sys.stderr)) and _in_foreground())
 
     ws = open_workspace()
     try:
@@ -275,9 +285,14 @@ def _launch(args, command, open_workspace, exists=False):
             experimental_gvisor=args.experimental_gvisor, interactive=interactive, record=rec,
             stream_output=not args.json, mounts=plan.mounts, env=plan.env,
         ))
-    finally:
+    except BaseException:
         ws.release()
         planted = _planted_file(ws)
+        if planted:
+            _fail(planted)                  # printed as well as the error under way
+        raise
+    ws.release()
+    planted = _planted_file(ws)
 
     # Only after a clean exit, and only when `remove` finds no unsaved work
     # and no other container using the sandbox.
@@ -412,6 +427,7 @@ def cmd_rm(args):
 
 # ---------------------------------------------------------------- clean
 def cmd_clean(args):
+    args.docker = args.docker or args.docker_only
     if args.docker:
         LocalDockerBackend().preflight()
     out = {}
@@ -496,7 +512,7 @@ def cmd_build(args):
 def cmd_config(args):
     if args.action == "show":
         merged = dict(config.DEFAULTS)
-        merged.update(config.load_config())
+        merged.update({k: v for k, v in config.load_config().items() if v is not None})
         print(json.dumps(merged, indent=2))
         return 0
     if args.action == "set":

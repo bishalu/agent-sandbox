@@ -107,8 +107,9 @@ class DirectLock(PidLock):
         )
 
 
-def create(target, sandbox_id=None, direct=False):
-    """Resolve `target` into a Workspace ready for mounting."""
+def check_target(target, direct=False):
+    """(folder, its repository or None), or an error if `create` could not make
+    a workspace from it. Makes nothing, so a launch asks before it builds an image."""
     target = pathlib.Path(target).expanduser().resolve()
     if not target.exists():
         raise RepoError(
@@ -124,6 +125,29 @@ def create(target, sandbox_id=None, direct=False):
                 f"--direct requires a git repository, but {target} is not one",
                 "Drop --direct to run against a copied workspace instead.",
             )
+    elif root is not None:
+        if not has_commits(root):
+            raise RepoError(
+                f"repository has no commits yet: {root}",
+                "Make an initial commit, then run agent-sandbox again "
+                "(a worktree needs a commit to branch from).",
+            )
+    else:
+        for private in (config.WORKTREES.resolve(), config.HOME.resolve()):
+            if target == private or target in private.parents:
+                raise RepoError(
+                    f"{target} is not a git repository, and copying it into a sandbox would copy "
+                    f"{private} with it",
+                    "Pass the folder of one project.",
+                )
+    return target, root
+
+
+def create(target, sandbox_id=None, direct=False):
+    """Resolve `target` into a Workspace ready for mounting."""
+    target, root = check_target(target, direct)
+
+    if direct:
         sid = sandbox_id or new_sandbox_id(root)
         lock = DirectLock(root).acquire()
         return Workspace(sid, root, "direct", repo=root,
@@ -133,12 +157,6 @@ def create(target, sandbox_id=None, direct=False):
         sid = sandbox_id or new_sandbox_id(root)
         dest = config.WORKTREES / sid
         branch = f"agent-sandbox/{sid}"
-        if not has_commits(root):
-            raise RepoError(
-                f"repository has no commits yet: {root}",
-                "Make an initial commit, then run agent-sandbox again "
-                "(a worktree needs a commit to branch from).",
-            )
         hostgit.refuse_links(root)
         dest.parent.mkdir(parents=True, exist_ok=True)
         filters = hostgit.filters(root)
@@ -165,13 +183,6 @@ def create(target, sandbox_id=None, direct=False):
         return Workspace(sid, dest, "worktree", repo=root, branch=branch)
 
     # Not a git repo: copy into an isolated workspace.
-    for private in (config.WORKTREES.resolve(), config.HOME.resolve()):
-        if target == private or target in private.parents:
-            raise RepoError(
-                f"{target} is not a git repository, and copying it into a sandbox would copy "
-                f"{private} with it",
-                "Pass the folder of one project.",
-            )
     sid = sandbox_id or new_sandbox_id(target)
     dest = config.WORKTREES / sid
     dest.parent.mkdir(parents=True, exist_ok=True)

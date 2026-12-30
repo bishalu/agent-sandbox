@@ -97,7 +97,7 @@ def _mkdir_private(path):
     os.chmod(path, 0o700)
 
 
-def _template_dir(cfg):
+def template_dir(cfg):
     raw = config.resolve("agent_home_template", None, cfg) or str(DEFAULT_TEMPLATE)
     path = pathlib.Path(os.path.expanduser(str(raw))).resolve()
     if not (path / "claude" / "settings.json").is_file():
@@ -193,7 +193,7 @@ def ensure(sandbox_id, cfg=None, img=None, quiet=False):
             print(f"[agent-sandbox] re-seeding incomplete agent home "
                   f"(previous tree kept at {aside})", flush=True)
 
-    template = _template_dir(cfg)
+    template = template_dir(cfg)
     _mkdir_private(home.path)
 
     # Claude home. Files copied from the template keep their content; the

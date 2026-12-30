@@ -77,11 +77,12 @@ agent-sandbox . -- claude
 ```
 
 This makes a worktree in `~/agent-sandbox/worktrees/<id>/` on a new branch, `agent-sandbox/<id>`, and starts Claude Code
-in it. Before the container starts, the tool prints every host path it mounts and names every credential it passes. Claude
+in it. Before the container starts, the tool prints every host path it mounts and names every credential it passes (with
+`--json` they are in the result). Claude
 Code's permission prompts are off inside the sandbox, so it does not stop to ask.
 
-A command started from a terminal gets that terminal, and its output is not saved. If its input or output is piped, or you
-pass `--json`, it gets no input, and its output is saved in `~/agent-sandbox/runs/<id>/`.
+A command started from a terminal gets that terminal, and its output is not saved. If you redirect its input, output or
+errors, start it with `&` or pass `--json`, it gets no input, and its output is saved in `~/agent-sandbox/runs/<id>/`.
 
 Later runs use the same sandbox. `agent-sandbox . -- claude --resume` continues the conversation. A folder that is not a
 git repository is copied instead of getting a worktree.
@@ -113,6 +114,7 @@ agent-sandbox rm <id>
 `rm` refuses if the sandbox is in use, has uncommitted changes, or has commits that no other branch holds. `rm --force`
 deletes it anyway. `clean` keeps such sandboxes, and even `clean --force` keeps one that is in use. Files that git ignores
 do not count as work, so they are deleted without a warning. Files marked `skip-worktree` or `assume-unchanged` do count.
+A copied folder has no history to compare with, so it always needs `--force`.
 If a sandbox leaves commits that no branch holds, such as amended ones, `rm` prints their ids.
 
 Useful flags for a run:
@@ -142,14 +144,14 @@ for lists and maps:
 ```
 
 If the file has a syntax error, an unknown setting or a bad value, a run stops with an error. It does not fall back to the
-defaults.
+defaults. The four limits must be above 0, because Docker would take 0 as no limit.
 
 | Setting | Default | Meaning |
 |---|---|---|
 | `cpus` | 8, or all of them on a smaller machine | CPU limit. Docker refuses more than the machine has |
 | `memory` | `16g` | Memory limit |
 | `pids` | 2048 | Process limit |
-| `timeout` | `12h` | The container is asked to stop, then killed 30 seconds later. The worktree is kept |
+| `timeout` | `12h` | A number alone is in hours. The container is asked to stop, then killed 30 seconds later. The worktree is kept |
 | `network` | `full` | `full` or `none` |
 | `image` | `agent-sandbox:base` | Your own image. Build it from the default one |
 | `worktree_seed` | none | Files that git ignores, such as `.env`, to copy into each worktree. They are copied again at each start, except those the agent changed |
@@ -157,14 +159,15 @@ defaults.
 | `mirror_plugins` | `true` | Give the sandbox your Claude Code plugins, read-only |
 | `container_env` | none | Variables for every container. Not for secrets: the values are visible in the machine's process list |
 
-A flag wins over an `AGENT_SANDBOX_*` variable (such as `AGENT_SANDBOX_MEMORY`), which wins over the file. An optional
+The first six can also be set by a flag or by a variable such as `AGENT_SANDBOX_MEMORY`. A flag wins over a variable,
+which wins over the file. An optional
 check can also hold back a start until memory and disk are free; it is off by default and described in
 [docs/design.md](docs/design.md).
 
 ## What is protected
 
-Tests marked "real" run in a real rootless container, with a small test image, and only in CI. The others use a stand-in
-for Docker, or do not need it.
+Tests marked "real" run in a real rootless container, with a small test image. The others use a stand-in for Docker, or do
+not need it. CI runs both.
 
 | Protection | Tests |
 |---|---|
@@ -178,7 +181,7 @@ for Docker, or do not need it.
 | Seeded files and plugin settings are not written through links an agent left | [test_worktree_seed.py](tests/test_worktree_seed.py), [test_plugins.py](tests/test_plugins.py) |
 | An API key or GitHub token does not appear in the process list, the run record or the tool's output | real: [test_container.py](tests/integration/test_container.py), [test_credentials.py](tests/test_credentials.py) |
 | `rm`, `clean` and `--rm` keep unsaved work and sandboxes in use | [test_removal.py](tests/test_removal.py) |
-| Every mount is printed and recorded | [test_hardening.py](tests/test_hardening.py) |
+| Every mount is recorded, and printed unless you pass `--json` | [test_hardening.py](tests/test_hardening.py) |
 
 ## Limits
 
@@ -198,6 +201,7 @@ for Docker, or do not need it.
   delete or rewrite them.
 - **git-lfs, git-crypt and other filters** do not run for a sandbox's files. A git-lfs file is a small pointer until you
   fetch it inside the sandbox, and a git-crypt file stays encrypted.
+- **Submodules and linked worktrees.** Git does not work inside a sandbox made from one. The tool warns you at the start.
 - **`--direct`.** The agent changes your live checkout, and nothing in its `.git` is read-only. The container and its
   limits still apply.
 - **Credentials and data.** The agent can read your Claude login, the files in the worktree, the repository's whole

@@ -257,6 +257,13 @@ def test_a_missing_memlog_fails_only_when_admission_is_on(home, monkeypatch, cle
     assert "admission is off" in c.detail and "timer inactive" in c.detail and c.remedy == ""
 
 
+def test_low_disk_fails_only_when_admission_is_on():
+    for needed, status in ((True, doctor.FAIL), (False, doctor.PASS)):
+        c = doctor.host_disk_check(cfg(), read_disk_free=lambda paths: dict.fromkeys(paths, G),
+                                   needed=needed)
+        assert c.status == status
+
+
 # ---------------------------------------------------------------- slice memory.max
 def test_slice_memory_max_matching_passes(clean_env):
     c = doctor.slice_memory_max_check(settings(), f"MemoryMax={16 * G}\n", cgroup_exists=True)

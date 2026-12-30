@@ -66,6 +66,10 @@ class ResourceConfig:
                               if config.as_bool(config.resolve("admission_enabled", None, cfg))
                               else None)
         self.memory_bytes = parse_memory(self.memory)
+        if self.memory_swap != "-1" and parse_memory(self.memory_swap) < self.memory_bytes:
+            raise SandboxError(
+                f"memory_swap ({self.memory_swap}) is below memory ({self.memory})",
+                "It is the total of memory and swap. Leave it out for no swap.")
 
     # Compute libraries default to one thread per host core, which inside a
     # --cpus limited container means N threads fighting over a fraction of a

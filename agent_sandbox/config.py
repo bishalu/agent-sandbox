@@ -9,6 +9,7 @@ import json
 import math
 import os
 import pathlib
+import re
 
 from .errors import SandboxError
 
@@ -118,6 +119,8 @@ _ENV = {
     "admission_disk_path": "AGENT_SANDBOX_ADMISSION_DISK_PATH",
     "memory_swap": "AGENT_SANDBOX_MEMORY_SWAP",
 }
+# Not settings: where the tool's files are, and two that containers are given.
+_OTHER_ENV = ("AGENT_SANDBOX_HOME", "AGENT_SANDBOX_ID", "AGENT_SANDBOX_THREADS")
 
 _TRUE = {"1", "true", "yes", "on"}
 _FALSE = {"0", "false", "no", "off", ""}
@@ -151,10 +154,19 @@ def read_config():
 def load_config():
     """The user's settings, checked. A mistake is an error and never falls back
     to a default: the mistake may be in a setting that protects the user."""
+    known = {*_ENV.values(), *_OTHER_ENV}
+    for name in os.environ:
+        if name.startswith("AGENT_SANDBOX_") and name not in known:
+            raise SandboxError(f"unknown variable {name}", _suggest(name, known, "variables"))
     data = read_config()
     for key, value in data.items():
         check(key, value, f"in {CONFIG_FILE}")
     return data
+
+
+def _suggest(name, known, what):
+    close = difflib.get_close_matches(name, known, n=1)
+    return f"Did you mean {close[0]!r}?" if close else f"The {what} are: {', '.join(sorted(known))}."
 
 
 def save_config(data):
@@ -254,12 +266,17 @@ def as_bool(value):
 
 
 # ---------------------------------------------------------------- what a setting accepts
+# Docker takes 0 for a limit as "no limit", so a limit has to be above it.
 def _is_number(value):
     return not isinstance(value, bool) and math.isfinite(float(value))
 
 
-def _is_whole(value):
-    return _is_number(value) and int(value) == float(value)
+def _is_cpu_limit(value):
+    return _is_number(value) and float(value) > 0
+
+
+def _is_process_limit(value):
+    return _is_number(value) and int(value) == float(value) > 0
 
 
 def _is_text(value):
@@ -280,9 +297,26 @@ def _is_memory(value):
     return not isinstance(value, bool) and resources.parse_memory(value) >= 0
 
 
-def _is_duration(value):
+def _is_memory_limit(value):
     from . import resources
-    return not isinstance(value, bool) and resources.parse_duration(value) >= 0
+    return _is_memory(value) and resources.parse_memory(value) >= 6 * 1024 ** 2     # Docker's least
+
+
+def _is_time_limit(value):
+    from . import resources
+    return not isinstance(value, bool) and resources.parse_duration(value) > 0
+
+
+def _is_seed_list(value):
+    return _is_text_list(value) and all(
+        entry.strip().strip("/") and not entry.strip().startswith("/")
+        and ".." not in pathlib.PurePosixPath(entry.strip()).parts for entry in value)
+
+
+def _is_variables(value):
+    return isinstance(value, dict) and all(
+        re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) and isinstance(text, str)
+        for name, text in value.items())
 
 
 _NUMBER = (_is_number, "a number")
@@ -294,18 +328,18 @@ _TEXT_LIST = (_is_text_list, 'a list such as [".env"]')
 # For every key of DEFAULTS: a test, which may also raise, and what it asks for.
 _ACCEPTS = {
     "mode": (("fast", "safe").__contains__, "fast or safe"),
-    "cpus": _NUMBER,
-    "memory": _MEMORY,
-    "memory_swap": (lambda v: str(v) == "-1" or _is_memory(v), "a size such as 8g, or -1"),
-    "pids": (_is_whole, "a whole number"),
-    "timeout": (_is_duration, "a time such as 45m or 12h"),
+    "cpus": (_is_cpu_limit, "a number above 0"),
+    "memory": (_is_memory_limit, "a size such as 512m or 8g, and at least 6m"),
+    "memory_swap": (lambda v: str(v) == "-1" or _is_memory_limit(v), "a size such as 8g, or -1"),
+    "pids": (_is_process_limit, "a whole number above 0"),
+    "timeout": (_is_time_limit, "a time such as 45m or 12h, above 0"),
     "network": (NETWORKS.__contains__, f"one of {', '.join(NETWORKS)}"),
     "image": _TEXT,
     "disk_warn_gb": _NUMBER,
     "agent_home_template": _TEXT,
     "skill_mounts": _TEXT_LIST,
-    "container_env": (lambda v: isinstance(v, dict), 'a map such as {"TZ": "UTC"}'),
-    "worktree_seed": _TEXT_LIST,
+    "container_env": (_is_variables, 'a map of names to text such as {"TZ": "UTC"}'),
+    "worktree_seed": (_is_seed_list, 'a list of paths inside the repository such as [".env"]'),
     "mirror_plugins": _BOOL,
     "admission_memlog_max_age_s": _NUMBER,
     "admission_enabled": _BOOL,
@@ -323,17 +357,16 @@ def check(key, value, where):
     """`value`, or an error saying what is wrong with it and `where` it is set.
     None is accepted for every setting: it means the default."""
     if key not in _ACCEPTS:
-        close = difflib.get_close_matches(key, _ACCEPTS, n=1)
-        raise SandboxError(f"unknown setting {key!r} {where}",
-                           f"Did you mean {close[0]!r}?" if close else
-                           f"The settings are: {', '.join(_ACCEPTS)}.")
+        raise SandboxError(f"unknown setting {key!r} {where}", _suggest(key, _ACCEPTS, "settings"))
     accepts, wanted = _ACCEPTS[key]
     try:
         ok = value is None or accepts(value)
     except (TypeError, ValueError, OverflowError, SandboxError):
         ok = False
     if not ok:
-        raise SandboxError(f"bad {key} {where}: {value!r}", f"It must be {wanted}.")
+        # A variable's value may be private.
+        shown = "" if key == "container_env" else f": {value!r}"
+        raise SandboxError(f"bad {key} {where}{shown}", f"It must be {wanted}.")
     return value
 
 

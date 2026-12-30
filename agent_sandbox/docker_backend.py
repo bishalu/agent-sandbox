@@ -72,7 +72,7 @@ class LocalDockerBackend(SandboxBackend):
         if shutil.which("docker", path=path) is None:
             raise DockerUnavailable(
                 f"no docker program in {path}, the only folders agent-sandbox looks in",
-                "Install rootless Docker on Linux or WSL2: see the setup section of the README.\n"
+                "Install rootless Docker on Linux or WSL2: see Requirements in the README.\n"
                 "If yours is in another folder, link it into /usr/local/bin.",
             )
         p = self._docker(["info", "--format", "{{json .SecurityOptions}}"])

@@ -19,7 +19,7 @@ import time
 from . import (admission, agent_home, cleanup, config, credentials, hostgit, image,
                locks, memlog, mounts, resources, state, worktree)
 from .backend import SandboxSpec
-from .docker_backend import LocalDockerBackend
+from .docker_backend import LocalDockerBackend, check_network
 from .errors import SandboxError
 from .metadata import RunRecord
 
@@ -80,6 +80,8 @@ def run_checks(quick=False, with_quota=False):
         settings = config.load_config()
         for key in config.DEFAULTS:
             config.resolve(key, None, settings)
+        check_network(config.resolve("network", None, settings))
+        resources.ResourceConfig(cfg=settings)
         cfg = settings
         checks.append(Check("settings", PASS, str(config.CONFIG_FILE)
                             if config.CONFIG_FILE.exists() else "the defaults"))
@@ -134,7 +136,7 @@ def run_checks(quick=False, with_quota=False):
     docker = shutil.which("docker", path=env["PATH"])
     if docker is None:
         checks.append(Check("docker CLI", FAIL, f"not found in {env['PATH']}",
-                            "Install rootless Docker (see README setup), or link yours "
+                            "Install rootless Docker (see Requirements in the README), or link yours "
                             "into /usr/local/bin."))
         return checks
     checks.append(Check("docker CLI", PASS, docker))
@@ -361,15 +363,15 @@ def _host_checks(cfg):
 
     # --- agent home template ---
     try:
-        t = agent_home._template_dir(cfg)
+        t = agent_home.template_dir(cfg)
         checks.append(Check("agent home template", PASS, str(t)))
     except SandboxError as e:
         checks.append(Check("agent home template", FAIL, e.message, e.remedy or ""))
 
     # --- memory log: the timer runs and the last sample is fresh ---
     settings = _settings_or_none(cfg)
-    checks.append(memlog_health_check(*memlog.health(cfg),
-                                      needed=settings is None or settings.enabled))
+    needed = settings is None or settings.enabled
+    checks.append(memlog_health_check(*memlog.health(cfg), needed=needed))
 
     # --- admission: config coherent, records honest, locks live, slice capped ---
     checks.append(admission_config_check(cfg, admission.read_state()))
@@ -380,7 +382,7 @@ def _host_checks(cfg):
                                              slice_cgroup_dir().exists()))
 
     # --- disk guard: the host drive floor and, under WSL, a sparse vhdx ---
-    checks.append(host_disk_check(cfg))
+    checks.append(host_disk_check(cfg, needed=needed))
     if "microsoft" in platform.uname().release.lower():
         checks.append(vhdx_sparse_check(cfg))
 
@@ -432,11 +434,11 @@ def memlog_health_check(active, fresh, needed=True):
 
 
 # ---------------------------------------------------------------- disk guard
-def host_disk_check(cfg, read_disk_free=memlog.disk_free):
+def host_disk_check(cfg, read_disk_free=memlog.disk_free, needed=True):
     """Every path the disk guard reads (the host drive backing the guest and
     the guest root, `memlog.disk_paths`) has the admission floor free. A
     launch refuses when any is below it or unreadable, so this is a FAIL,
-    not a warning."""
+    not a warning. With admission off nothing refuses: `needed` is False."""
     paths = memlog.disk_paths(cfg)
     path = paths[0]
     floor_gb = float(config.resolve("admission_disk_floor_gb", None, cfg))
@@ -453,6 +455,8 @@ def host_disk_check(cfg, read_disk_free=memlog.disk_free):
         f"{p}: {'free space unreadable' if free is None else f'{free / G:.1f} GiB free'}"
         for p, free in free_by_path.items())
     ok = all(free is not None and free / G >= floor_gb for free in free_by_path.values())
+    if not ok and not needed:
+        return Check("host disk", PASS, f"not needed, admission is off ({detail})")
     return Check("host disk", PASS if ok else FAIL,
                  f"{detail} (floor {floor_gb:g} GiB)", "" if ok else remedy)
 

@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from agent_sandbox import cli, config
+from agent_sandbox import cli, config, memlog, plugins
 
 BROKEN = '{"network": "none", "worktree_seed": [".env"],}'
 
@@ -60,6 +60,9 @@ def test_doctor_reports_a_bad_file_as_a_failed_check(bad_file, capfd):
 
 BAD_SETTINGS = [
     ("cpus", "two"), ("cpus", True), ("cpus", [4]), ("pids", "lots"), ("pids", 10.5),
+    ("cpus", 0), ("cpus", -2), ("pids", 0), ("pids", -1), ("memory", "0"), ("memory", 8),
+    ("timeout", 0), ("memory_swap", "0"), ("memory_swap", "1g"), ("agent_home_template", "/nope"),
+    ("worktree_seed", ["/etc/x"]), ("worktree_seed", ["../x"]), ("container_env", {"A": 1}),
     ("memory", "lots"), ("memory_swap", "lots"), ("timeout", "soon"), ("mode", "fsat"),
     ("network", "nnoe"), ("network", False), ("image", ""), ("image", 5),
     ("disk_warn_gb", "lots"), ("mirror_plugins", "maybe"), ("agent_home_template", 1),
@@ -74,7 +77,7 @@ def test_a_bad_value_is_an_error_naming_the_setting_and_the_file(launch, key, va
     config.CONFIG_FILE.write_text(json.dumps({key: value}))
     assert cli.main([str(config.HOME / "src"), "--", "true"]) == 1
     err = capfd.readouterr().err
-    assert key in err and str(config.CONFIG_FILE) in err
+    assert key in err and (str(config.CONFIG_FILE) in err or value in ("1g", "/nope"))
     assert list(config.WORKTREES.iterdir()) == []
 
 
@@ -89,6 +92,36 @@ def test_a_bad_flag_or_variable_is_an_error_too(launch, monkeypatch, flag, varia
     assert variable in capfd.readouterr().err
     assert cli.main(["doctor", "--quick"]) == 1
     assert "[FAIL] settings" in capfd.readouterr().out
+
+
+def test_a_misspelled_variable_is_an_error_naming_the_right_one(launch, monkeypatch, capfd):
+    monkeypatch.setenv("AGENT_SANDBOX_NETWROK", "none")
+    assert cli.main([str(config.HOME / "src"), "--", "true"]) == 1
+    err = capfd.readouterr().err
+    assert "AGENT_SANDBOX_NETWROK" in err and "'AGENT_SANDBOX_NETWORK'" in err
+
+
+def test_a_bad_variable_for_the_container_is_not_printed(launch, capfd):
+    config.CONFIG_FILE.write_text('{"container_env": {"MY-KEY": "private-value"}}')
+    assert cli.main([str(config.HOME / "src"), "--", "true"]) == 1
+    assert "private-value" not in "".join(capfd.readouterr())
+
+
+def test_doctor_fails_on_a_network_no_run_accepts(launch, capfd):
+    config.CONFIG_FILE.write_text('{"network": "restricted"}')
+    assert cli.main(["doctor", "--quick"]) == 1
+    assert "[FAIL] settings" in capfd.readouterr().out
+
+
+def test_config_show_gives_the_default_for_null(home, capfd):
+    config.CONFIG_FILE.write_text('{"memory": null}')
+    assert cli.main(["config", "show"]) == 0
+    assert json.loads(capfd.readouterr().out)["memory"] == config.DEFAULTS["memory"]
+
+
+def test_settings_given_as_text_mean_what_they_say(home):
+    assert plugins.enabled({"mirror_plugins": "false"}) is False
+    assert memlog.max_age_s({"admission_memlog_max_age_s": "90.5"}) == 90
 
 
 def test_a_misspelled_setting_is_an_error_naming_the_right_one(launch, capfd):

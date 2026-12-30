@@ -81,7 +81,7 @@ def test_wheel_carries_the_image_templates_and_a_real_service_command(
         print(json.dumps({
             "fingerprint": image.fingerprint(),
             "bin": str(memlog.BIN),
-            "home_template": str(agent_home._template_dir({})),
+            "home_template": str(agent_home.template_dir({})),
             "units": sorted(p.name for p in memlog.TEMPLATE_DIR.iterdir())}))
         """], tmp_path)
     assert p.returncode == 0, p.stderr
